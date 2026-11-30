@@ -97,11 +97,74 @@ func TestPipeline_LeaderGateSkipsWhenNotLeader(t *testing.T) {
 
 	body := scrapeMetrics(t, m)
 	mustContain(t, body, "click_dog_leader 0")
+	// A standby skip is not evidence of a healthy export — last-success must
+	// not advance (operators alert on this gauge).
 	mustContain(t, body, `click_dog_last_success_timestamp_seconds{role="standby"} 0`)
 	mustContain(t, body, `click_dog_cycle_results_total{result="skipped"} 1`)
 	mustContain(t, body, `click_dog_cycle_results_total{result="success"} 0`)
 	mustContain(t, body, `click_dog_cycle_results_total{result="error"} 0`)
-	// A standby skip is not evidence of a healthy export — last-success must
-	// not advance (operators alert on this gauge).
-	mustContain(t, body, "click_dog_last_success_timestamp_seconds 0")
+}
+
+// TestPipeline_ResetsTheWalkAfterAnotherLeader pins that the reader's walk is
+// reset on the first exporting cycle after a leadership check found another
+// instance leading, and only then. The follower count moves during a standby
+// period and on a demotion between ticks; it does not move when this instance
+// is re-elected with no other leader, so a held backlog survives that.
+func TestPipeline_ResetsTheWalkAfterAnotherLeader(t *testing.T) {
+	qf, _ := filter.NewQueryFilter(config.FiltersConfig{})
+	newPipeline := func(reader *mockLiveReader, gate *bool, followed *uint64) *Pipeline {
+		p := &Pipeline{
+			Reader:     reader,
+			Exporter:   &mockExporter{},
+			Filter:     qf,
+			Config:     &config.Config{},
+			Metrics:    metrics.NewMetrics(),
+			LeaderGate: func() bool { return *gate },
+		}
+		if followed != nil {
+			p.FollowerChecks = func() uint64 { return *followed }
+		}
+		return p
+	}
+
+	reader := &mockLiveReader{healthy: true}
+	exporting, followed := true, uint64(0)
+	p := newPipeline(reader, &exporting, &followed)
+	cycle := func() { _ = p.Process(context.Background()) }
+	wantResets := func(step string, n int) {
+		t.Helper()
+		if reader.resetCalls != n {
+			t.Fatalf("%s: resets = %d, want %d", step, reader.resetCalls, n)
+		}
+	}
+
+	cycle()
+	cycle()
+	wantResets("leading with no other leader seen", 0)
+
+	exporting, followed = false, 2 // standing by under another leader
+	cycle()
+	wantResets("a standby cycle", 0)
+
+	exporting = true // the session expired: the gate fails open
+	cycle()
+	wantResets("a fail-open cycle after standing by", 1)
+	cycle()
+	wantResets("the next fail-open cycle", 1)
+
+	// Re-elected after the session expiry, with no other leader in between.
+	cycle()
+	wantResets("re-election without a follower period", 1)
+
+	followed = 3 // demoted and promoted again between two ticks
+	cycle()
+	wantResets("a promotion between ticks", 2)
+
+	noElection := &mockLiveReader{healthy: true}
+	q := newPipeline(noElection, &exporting, nil)
+	_ = q.Process(context.Background())
+	_ = q.Process(context.Background())
+	if noElection.resetCalls != 0 {
+		t.Errorf("a pipeline without an election reset the walk %d times", noElection.resetCalls)
+	}
 }

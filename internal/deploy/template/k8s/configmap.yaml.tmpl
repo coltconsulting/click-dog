@@ -48,8 +48,8 @@ data:
       min_trace_duration_ms: 1000
       check_interval_s: 30
       lookback_s: 40
-      max_spans_per_cycle: 1000
-      dedup_cache_size: 10000
+      max_spans_per_cycle: 5000
+      dedup_cache_size: 100000
       circuit_breaker:
         enabled: true
         failure_threshold: 3

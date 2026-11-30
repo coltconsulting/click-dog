@@ -28,8 +28,8 @@ func TestWizard_AcceptAllDefaults(t *testing.T) {
 	in := strings.NewReader(strings.Repeat("\n", 10))
 	var out, errOut bytes.Buffer
 
-	got, eof := runWizard(in, &out, &errOut, defaultWizardAnswers())
-	if eof {
+	got, inputErr := runWizard(in, &out, &errOut, defaultWizardAnswers())
+	if inputErr != nil {
 		t.Errorf("did not expect EOF on this input")
 	}
 
@@ -72,8 +72,8 @@ func TestWizard_FullBranchingFlow(t *testing.T) {
 	in := strings.NewReader(strings.Join(inputs, "\n") + "\n")
 	var out, errOut bytes.Buffer
 
-	got, eof := runWizard(in, &out, &errOut, defaultWizardAnswers())
-	if eof {
+	got, inputErr := runWizard(in, &out, &errOut, defaultWizardAnswers())
+	if inputErr != nil {
 		t.Errorf("did not expect EOF on this input")
 	}
 
@@ -138,8 +138,8 @@ func TestWizard_ClusterTopologyFlow(t *testing.T) {
 	in := strings.NewReader(strings.Join(inputs, "\n") + "\n")
 	var out, errOut bytes.Buffer
 
-	got, eof := runWizard(in, &out, &errOut, defaultWizardAnswers())
-	if eof {
+	got, inputErr := runWizard(in, &out, &errOut, defaultWizardAnswers())
+	if inputErr != nil {
 		t.Fatalf("did not expect EOF; errOut=%s", errOut.String())
 	}
 	if !got.UseClusterQueries {
@@ -200,8 +200,8 @@ func TestWizard_RejectsAndReprompts(t *testing.T) {
 	in := strings.NewReader(strings.Join(inputs, "\n") + "\n")
 	var out, errOut bytes.Buffer
 
-	got, eof := runWizard(in, &out, &errOut, defaultWizardAnswers())
-	if eof {
+	got, inputErr := runWizard(in, &out, &errOut, defaultWizardAnswers())
+	if inputErr != nil {
 		t.Errorf("did not expect EOF on this input")
 	}
 
@@ -321,11 +321,6 @@ func TestRenderWizardYAML_LoadsForEveryCombination(t *testing.T) {
 // wizardAnswers built below — same input, same output. If you edit the
 // examples, mirror the change in the renderer (or vice versa) so this stays
 // green.
-//
-// DeprecationWarnings is the one field excluded — both configs share the
-// same emptiness for it, but we zero it explicitly so a future example
-// change that intentionally triggers a deprecation warning doesn't fail
-// this test for an unrelated reason.
 func TestWizard_ParityWithProfileTemplates(t *testing.T) {
 	for _, profile := range []string{"production", "minimal", "paranoid"} {
 		t.Run(profile, func(t *testing.T) {
@@ -350,9 +345,6 @@ func TestWizard_ParityWithProfileTemplates(t *testing.T) {
 			if err != nil {
 				t.Fatalf("release example %s failed to load: %v", examplePath, err)
 			}
-
-			wizCfg.DeprecationWarnings = nil
-			profCfg.DeprecationWarnings = nil
 
 			if !reflect.DeepEqual(wizCfg, profCfg) {
 				t.Errorf("wizard renderer / examples/ diverge for %q:\nwizard:  %+v\nexample: %+v",
@@ -395,7 +387,6 @@ func TestWizard_ParityWithProfileTemplates(t *testing.T) {
 				if err != nil {
 					t.Fatalf("documentation example %s failed to load: %v", docsPath, err)
 				}
-				docsCfg.DeprecationWarnings = nil
 				if !reflect.DeepEqual(profCfg, docsCfg) {
 					t.Errorf("release and documentation examples diverge for %q:\nrelease: %+v\ndocs:    %+v",
 						profile, profCfg, docsCfg)
@@ -582,6 +573,56 @@ func TestRunInitWizard_RefusesWriteOnTruncatedStdin(t *testing.T) {
 	}
 }
 
+// TestRunInitWizard_RefusesOverlongLine is the `init --wizard </dev/zero`
+// case: an answer with no newline is refused after maxPromptLineBytes, the
+// wizard stops, and nothing is written. The endless input is a LimitReader so
+// a regression fails the byte count instead of exhausting memory.
+func TestRunInitWizard_RefusesOverlongLine(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		source io.Reader
+	}{
+		{"endless line", zeroReader{}},
+		{"over-long second answer", io.MultiReader(strings.NewReader("production\n"), repeatByteReader('h'))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "click-dog.yaml")
+			input := &countingReader{r: io.LimitReader(tc.source, 1<<20)}
+			fs := flag.NewFlagSet("init", flag.ContinueOnError)
+			var errOut bytes.Buffer
+			code := runInitWizard(input, io.Discard, &errOut, fs, "localhost", 9000, false, "default", "", "localhost:4317", "click-dog-monitor", nil, "", "", "production", output, false)
+			if code != 1 {
+				t.Fatalf("exit = %d, want 1; stderr: %s", code, errOut.String())
+			}
+			if want := "input line is longer than 4096 bytes; not writing " + output; !strings.Contains(errOut.String(), want) {
+				t.Errorf("stderr = %q, want it to contain %q", errOut.String(), want)
+			}
+			if _, err := os.Stat(output); err == nil {
+				t.Error("config file was written despite an over-long answer")
+			}
+			if input.n > 2*maxPromptLineBytes+64 {
+				t.Errorf("read %d bytes, want at most %d", input.n, 2*maxPromptLineBytes+64)
+			}
+		})
+	}
+}
+
+// TestPromptInteractive_RefusesOverlongLine covers the short init prompt.
+func TestPromptInteractive_RefusesOverlongLine(t *testing.T) {
+	chHost, collector, service, profile := "h", "c:4317", "s", "production"
+	input := &countingReader{r: io.LimitReader(zeroReader{}, 1<<20)}
+	err := promptInteractive(input, io.Discard, io.Discard, &chHost, &collector, &service, &profile)
+	if !errors.Is(err, errPromptLineTooLong) {
+		t.Fatalf("err = %v, want errPromptLineTooLong", err)
+	}
+	if chHost != "h" {
+		t.Errorf("chHost = %q, want the default kept", chHost)
+	}
+	if input.n > 2*maxPromptLineBytes {
+		t.Errorf("read %d bytes, want at most %d", input.n, 2*maxPromptLineBytes)
+	}
+}
+
 // TestRunInitWizard_ForceOverwrite confirms --force lets the wizard replace
 // an existing file and emits the same "existing file replaced" cue as runInit.
 func TestRunInitWizard_ForceOverwrite(t *testing.T) {
@@ -665,8 +706,8 @@ func TestWizard_KeeperHostsRequiredForElection(t *testing.T) {
 	in := strings.NewReader(strings.Join(inputs, "\n") + "\n")
 	var out, errOut bytes.Buffer
 
-	got, eof := runWizard(in, &out, &errOut, defaultWizardAnswers())
-	if eof {
+	got, inputErr := runWizard(in, &out, &errOut, defaultWizardAnswers())
+	if inputErr != nil {
 		t.Errorf("did not expect EOF on this input")
 	}
 
@@ -923,12 +964,12 @@ func TestWriteWizardSummary(t *testing.T) {
 		{
 			name: "minimal — no TLS, no Splunk, no HA",
 			answers: wizardAnswers{
-				CHHost: "fsnpch201", CHPort: 9000,
+				CHHost: "ch-node-1", CHPort: 9000,
 				OTELCollector: "otel:4317", OTELService: "click-dog-monitor",
 			},
 			want: []string{
 				"Configured:",
-				"ClickHouse  fsnpch201:9000",
+				"ClickHouse  ch-node-1:9000",
 				"OTEL        otel:4317",
 				`service "click-dog-monitor"`,
 				"Topology    sidecar",
@@ -999,75 +1040,85 @@ func TestWriteWizardSummary(t *testing.T) {
 	}
 }
 
-// TestWriteWizardNextSteps_ConfigFlagSuppression pins the -config suppression
-// rule AND the step-5 remote-deploy bullet, which share the same predicate:
-// when the wizard writes to a path ResolveConfigPath will find on its own
-// (the bare relative default or the canonical /etc install path), the
-// suggested commands omit -config and the remote-deploy bullet is hidden;
-// otherwise both appear. Covers the fragile-suppression bug a reviewer
-// flagged (leading "./" and the /etc path) and locks the install.sh -f
-// handoff text against regressions.
+// TestWriteWizardNextSteps_ConfigFlagSuppression pins the --config each
+// suggested command carries and the step-6 remote-deploy bullet. Only the
+// canonical /etc install path, which ResolveConfigPath tries first, drops
+// --config. The bare relative default is passed as ./click-dog.yaml, because
+// --config click-dog.yaml counts as no --config and would read
+// /etc/click-dog/click-dog.yaml first. Step 6 is hidden for both of those
+// paths and shown for any other. Also locks the install.sh -f handoff text
+// against regressions.
 func TestWriteWizardNextSteps_ConfigFlagSuppression(t *testing.T) {
 	tests := []struct {
-		name         string
-		outputPath   string
-		wantConfig   bool   // true → "-config <path>" must appear at least once AND step 5 fires
-		wantPathFrag string // substring to find when wantConfig is true
+		name       string
+		outputPath string
+		wantFlag   string // the --config every command carries; "" means none
+		wantStep6  bool
 	}{
-		{name: "default relative path", outputPath: "click-dog.yaml", wantConfig: false},
-		{name: "leading ./ on default", outputPath: "./click-dog.yaml", wantConfig: false},
-		{name: "canonical /etc install path", outputPath: "/etc/click-dog/click-dog.yaml", wantConfig: false},
-		{name: "non-default path", outputPath: "/tmp/cd-demo.yaml", wantConfig: true, wantPathFrag: "-config /tmp/cd-demo.yaml"},
+		{name: "default relative path", outputPath: "click-dog.yaml", wantFlag: "--config ./click-dog.yaml"},
+		{name: "leading ./ on default", outputPath: "./click-dog.yaml", wantFlag: "--config ./click-dog.yaml"},
+		{name: "canonical /etc install path", outputPath: "/etc/click-dog/click-dog.yaml"},
+		{name: "non-default path", outputPath: "/tmp/cd-demo.yaml", wantFlag: "--config /tmp/cd-demo.yaml", wantStep6: true},
 	}
 
+	// The install commands appear only for a YAML that reads the password
+	// from the file install.sh writes.
 	answers := wizardAnswers{
 		CHHost: "ch", CHPort: 9000,
 		OTELCollector: "otel:4317", OTELService: "click-dog-monitor",
+		CHPasswordFile: installerSecretFile,
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
 			writeWizardNextSteps(&out, answers, tc.outputPath)
 			body := out.String()
-			hasConfig := strings.Contains(body, "-config ")
-			if hasConfig != tc.wantConfig {
-				t.Errorf("outputPath=%q: -config presence = %v, want %v\n--- got ---\n%s",
-					tc.outputPath, hasConfig, tc.wantConfig, body)
+			// Steps 2-5 each run click-dog against the YAML just written.
+			for _, command := range []string{"click-dog check", "click-dog test export", "click-dog test tracing"} {
+				want := command
+				if tc.wantFlag != "" {
+					want += " " + tc.wantFlag
+				}
+				if !strings.Contains(body, "       "+want+"\n") {
+					t.Errorf("outputPath=%q: want the line %q, got:\n%s", tc.outputPath, want, body)
+				}
 			}
-			if tc.wantConfig && !strings.Contains(body, tc.wantPathFrag) {
-				t.Errorf("expected %q in next-steps output, got:\n%s", tc.wantPathFrag, body)
+			if tc.wantFlag == "" && strings.Contains(body, "-config ") {
+				t.Errorf("outputPath=%q: no command should pass --config, got:\n%s", tc.outputPath, body)
 			}
-			// Step 5 fires for the same set of paths -config does — it is
-			// the remote-deploy handoff to `install.sh install -f`.
-			hasStep5 := strings.Contains(body, "install.sh install -f")
-			if hasStep5 != tc.wantConfig {
-				t.Errorf("outputPath=%q: step 5 (install.sh -f handoff) presence = %v, want %v\n--- got ---\n%s",
-					tc.outputPath, hasStep5, tc.wantConfig, body)
+			if regexp.MustCompile(`--?config[ =]click-dog\.yaml(\s|$)`).MatchString(body) {
+				t.Errorf("outputPath=%q: --config click-dog.yaml is the flag's default and reads /etc/click-dog/click-dog.yaml first, got:\n%s", tc.outputPath, body)
 			}
-			if tc.wantConfig {
-				// Step 5 must reference the file the user actually wrote, by basename,
+			// Step 6 is the remote-deploy handoff to `install.sh install -f`.
+			hasStep6 := strings.Contains(body, "install.sh install -f")
+			if hasStep6 != tc.wantStep6 {
+				t.Errorf("outputPath=%q: step 6 (install.sh -f handoff) presence = %v, want %v\n--- got ---\n%s",
+					tc.outputPath, hasStep6, tc.wantStep6, body)
+			}
+			if tc.wantStep6 {
+				// Step 6 must reference the file the user actually wrote, by basename,
 				// so a copy-paste lands a sensibly-named file in /tmp on the remote.
 				wantBase := filepath.Base(tc.outputPath)
 				if !strings.Contains(body, "/tmp/"+wantBase) {
-					t.Errorf("step 5 should reference /tmp/%s on the remote, got:\n%s", wantBase, body)
+					t.Errorf("step 6 should reference /tmp/%s on the remote, got:\n%s", wantBase, body)
 				}
 				// Copy only the rendered YAML, then fetch the current installer on the
 				// target. The installer chooses the target architecture and verifies the
 				// downloaded archive checksum without making cosign a prerequisite.
 				if !strings.Contains(body, "scp "+tc.outputPath+" HOST:/tmp/") {
-					t.Errorf("step 5 should copy the rendered YAML to the target, got:\n%s", body)
+					t.Errorf("step 6 should copy the rendered YAML to the target, got:\n%s", body)
 				}
 				if !strings.Contains(body, "releases/latest/download/install.sh -o /tmp/install.sh") {
-					t.Errorf("step 5 should download the current installer on the target, got:\n%s", body)
+					t.Errorf("step 6 should download the current installer on the target, got:\n%s", body)
 				}
 				if !strings.Contains(body, "Cosign is recommended, not required") {
-					t.Errorf("step 5 should explain optional publisher authentication, got:\n%s", body)
+					t.Errorf("step 6 should explain optional publisher authentication, got:\n%s", body)
 				}
 				if strings.Contains(body, "scp "+tc.outputPath+" install.sh") {
-					t.Errorf("step 5 should not copy a potentially stale installer, got:\n%s", body)
+					t.Errorf("step 6 should not copy a potentially stale installer, got:\n%s", body)
 				}
 				if strings.Contains(body, "scp click-dog ") {
-					t.Errorf("step 5 should not scp a laptop binary (cross-arch hazard), got:\n%s", body)
+					t.Errorf("step 6 should not scp a laptop binary (cross-arch hazard), got:\n%s", body)
 				}
 			}
 			// Splunk env var only when SplunkHECEnabled.
@@ -1088,14 +1139,43 @@ func TestWriteWizardNextSteps_SplunkBranch(t *testing.T) {
 		SplunkHECEnabled: true, SplunkEndpoint: "https://splunk:8088",
 	}, "click-dog.yaml")
 	body := out.String()
-	if !strings.Contains(body, "export SPLUNK_HEC_TOKEN=...") {
-		t.Errorf("Splunk-on: SPLUNK_HEC_TOKEN export must appear, got:\n%s", body)
+	// One line reads both: pasted as two lines into a shell without
+	// bracketed paste, the first read would take the second line as the
+	// password.
+	if !strings.Contains(body, "       IFS= read -rs CLICKHOUSE_PASSWORD && IFS= read -rs SPLUNK_HEC_TOKEN && export CLICKHOUSE_PASSWORD SPLUNK_HEC_TOKEN\n") {
+		t.Errorf("env password and Splunk: want one read -rs line for both, got:\n%s", body)
+	}
+	if n := strings.Count(body, "IFS= read -rs"); n != 2 {
+		t.Errorf("want IFS= read -rs twice, on the one line, got %d:\n%s", n, body)
+	}
+	if !strings.Contains(body, "read waits for the ClickHouse password and Enter, then the Splunk HEC token and Enter, and shows nothing:") {
+		t.Errorf("the line before the reads should name what each waits for, in order, got:\n%s", body)
+	}
+	// A secret typed after NAME= lands in shell history.
+	if regexp.MustCompile(`(CLICKHOUSE_PASSWORD|SPLUNK_HEC_TOKEN)=`).MatchString(body) {
+		t.Errorf("step 1 has the operator type a secret after NAME=, got:\n%s", body)
 	}
 	// Step 1 must list both env vars, with the Splunk one after CLICKHOUSE_PASSWORD.
 	chIdx := strings.Index(body, "CLICKHOUSE_PASSWORD")
 	spIdx := strings.Index(body, "SPLUNK_HEC_TOKEN")
 	if chIdx < 0 || spIdx < 0 || spIdx < chIdx {
 		t.Errorf("expected CLICKHOUSE_PASSWORD before SPLUNK_HEC_TOKEN in step 1, got:\n%s", body)
+	}
+
+	// The password alone.
+	out.Reset()
+	writeWizardNextSteps(&out, wizardAnswers{
+		CHHost: "ch", CHPort: 9000,
+		OTELCollector: "otel:4317", OTELService: "click-dog-monitor",
+	}, "click-dog.yaml")
+	body = out.String()
+	for _, want := range []string{
+		"       read waits for the ClickHouse password and Enter, and shows nothing:\n",
+		"       IFS= read -rs CLICKHOUSE_PASSWORD && export CLICKHOUSE_PASSWORD\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("env password only: want %q, got:\n%s", want, body)
+		}
 	}
 }
 
@@ -1122,9 +1202,9 @@ func TestWriteWizardNextSteps_PasswordFileBranch(t *testing.T) {
 	}
 }
 
-// TestWriteWizardNextSteps_PasswordFileRemoteDeploy pins the step-5 remote
+// TestWriteWizardNextSteps_PasswordFileRemoteDeploy pins the step-6 remote
 // deploy block for the file-based path: when CHPasswordFile is set AND the
-// output path is non-default (so step 5 fires), the `install -f` command must
+// output path is non-default (so step 6 fires), the `install -f` command must
 // pass CLICKHOUSE_PASSWORD at install time — install.sh writes it to the
 // password_file path, since the generated unit ships no EnvironmentFile. The
 // old env-only phrasing ("CLICKHOUSE_PASSWORD matches it" with no password on
@@ -1137,14 +1217,27 @@ func TestWriteWizardNextSteps_PasswordFileRemoteDeploy(t *testing.T) {
 		CHPasswordFile: "/etc/click-dog/.secret",
 	}, "/tmp/cd-demo.yaml")
 	body := out.String()
-	// Step 5 must fire for a non-default output path.
+	// Step 6 must fire for a non-default output path.
 	if !strings.Contains(body, "install.sh install -f") {
-		t.Fatalf("expected the step-5 install -f handoff to fire for a non-default path, got:\n%s", body)
+		t.Fatalf("expected the step-6 install -f handoff to fire for a non-default path, got:\n%s", body)
 	}
 	// The remote install -f command must carry the password so install.sh can
-	// write the 0600 secret file the YAML points at.
-	if !strings.Contains(body, "sudo CLICKHOUSE_PASSWORD=... bash /tmp/install.sh install -f /tmp/cd-demo.yaml --systemd") {
-		t.Errorf("file-secret remote deploy: install -f command must pass CLICKHOUSE_PASSWORD, got:\n%s", body)
+	// write the 0600 secret file the YAML points at. It reads the password
+	// into the environment and passes it through sudo, as docs/install.md
+	// does, never as a CLICKHOUSE_PASSWORD=... prefix on the command line.
+	// The install command shares the read's line: pasted on a line of its
+	// own, a shell without bracketed paste would hand it to read as the
+	// password.
+	for _, want := range []string{
+		" HOST:/tmp/ && ssh -t HOST\n",
+		"       IFS= read -rs CLICKHOUSE_PASSWORD && export CLICKHOUSE_PASSWORD && sudo --preserve-env=CLICKHOUSE_PASSWORD bash /tmp/install.sh install -f /tmp/cd-demo.yaml --systemd\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("file-secret remote deploy: missing %q, got:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "sudo CLICKHOUSE_PASSWORD=") {
+		t.Errorf("file-secret remote deploy: the password must not be a command-line prefix, got:\n%s", body)
 	}
 	// And it should name the password_file the secret lands in.
 	if !strings.Contains(body, "reads the password from /etc/click-dog/.secret") {
@@ -1153,6 +1246,109 @@ func TestWriteWizardNextSteps_PasswordFileRemoteDeploy(t *testing.T) {
 	// The env-only phrasing must not appear on this path.
 	if strings.Contains(body, "CLICKHOUSE_PASSWORD matches it") {
 		t.Errorf("file-secret remote deploy: stale env-only phrasing should be gone, got:\n%s", body)
+	}
+}
+
+// TestWriteWizardNextSteps_RemoteDeployHoldsBackWhatCannotInstall pins the
+// remote step for a YAML install.sh cannot install under systemd as written:
+// one that reads the password from CLICKHOUSE_PASSWORD, or the Splunk HEC
+// token from SPLUNK_HEC_TOKEN, neither of which the unit sets. Neither gets
+// install commands. The password case gets the init command that fixes it.
+func TestWriteWizardNextSteps_RemoteDeployHoldsBackWhatCannotInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answers wizardAnswers
+		want    []string
+	}{
+		{
+			name:    "password from the environment",
+			answers: wizardAnswers{},
+			want: []string{
+				"reads the password from CLICKHOUSE_PASSWORD",
+				"click-dog init --wizard --ch-password-file /etc/click-dog/.secret --output /tmp/cd-demo.yaml --force",
+			},
+		},
+		{
+			name:    "Splunk HEC token from the environment",
+			answers: wizardAnswers{CHPasswordFile: installerSecretFile, SplunkHECEnabled: true},
+			want:    []string{"reads the Splunk HEC token from SPLUNK_HEC_TOKEN", "token_file"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := tc.answers
+			a.CHHost, a.CHPort, a.OTELCollector, a.OTELService = "ch", 9000, "otel:4317", "click-dog-monitor"
+			var out bytes.Buffer
+			writeWizardNextSteps(&out, a, "/tmp/cd-demo.yaml")
+			body := out.String()
+			for _, want := range tc.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("missing %q, got:\n%s", want, body)
+				}
+			}
+			for _, unwanted := range []string{"scp ", "ssh ", "curl ", "bash /tmp/install.sh"} {
+				if strings.Contains(body, unwanted) {
+					t.Errorf("printed an install command (%q) that cannot work for this YAML, got:\n%s", unwanted, body)
+				}
+			}
+		})
+	}
+}
+
+// TestWriteWizardNextSteps_OtherPasswordFileMustBeOnTheHost pins the remote
+// step for a YAML that reads its password from a file other than the one
+// install.sh writes: install.sh still installs it when the host has that
+// file, so the commands appear, after a note naming both paths and the init
+// command that switches to install.sh's file.
+func TestWriteWizardNextSteps_OtherPasswordFileMustBeOnTheHost(t *testing.T) {
+	var out bytes.Buffer
+	writeWizardNextSteps(&out, wizardAnswers{
+		CHHost: "ch", CHPort: 9000,
+		OTELCollector: "otel:4317", OTELService: "click-dog-monitor",
+		CHPasswordFile: "/srv/secrets/ch",
+	}, "/tmp/cd-demo.yaml")
+	body := out.String()
+	for _, want := range []string{
+		"install.sh writes the password to /etc/click-dog/.secret, but the YAML reads",
+		"/srv/secrets/ch, so the host must already have that file",
+		"click-dog init --wizard --ch-password-file /etc/click-dog/.secret --output /tmp/cd-demo.yaml --force",
+		"sudo --preserve-env=CLICKHOUSE_PASSWORD bash /tmp/install.sh install -f /tmp/cd-demo.yaml --systemd",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q, got:\n%s", want, body)
+		}
+	}
+}
+
+// TestWriteWizardNextSteps_CACertMustBeOnTheHost pins the remote step's note
+// that the collector CA certificate, read when the config loads, has to be
+// on the host too: the step copies only the YAML.
+func TestWriteWizardNextSteps_CACertMustBeOnTheHost(t *testing.T) {
+	var out bytes.Buffer
+	writeWizardNextSteps(&out, wizardAnswers{
+		CHHost: "ch", CHPort: 9000,
+		OTELCollector: "otel:4317", OTELService: "click-dog-monitor",
+		CHPasswordFile: installerSecretFile, OTELCACert: "/home/op/ca.pem",
+	}, "/tmp/cd-demo.yaml")
+	body := out.String()
+	if !strings.Contains(body, "reads the collector CA certificate at /home/op/ca.pem when it") {
+		t.Errorf("the remote step should say the CA certificate must be on the host, got:\n%s", body)
+	}
+}
+
+// TestWriteWizardNextSteps_DefaultPathHidesRemoteStep pins that a YAML
+// written to a path click-dog finds on its own gets no remote step, whatever
+// its password source.
+func TestWriteWizardNextSteps_DefaultPathHidesRemoteStep(t *testing.T) {
+	for _, passwordFile := range []string{"", installerSecretFile} {
+		var out bytes.Buffer
+		writeWizardNextSteps(&out, wizardAnswers{
+			CHHost: "ch", CHPort: 9000,
+			OTELCollector: "otel:4317", OTELService: "click-dog-monitor",
+			CHPasswordFile: passwordFile,
+		}, "click-dog.yaml")
+		if body := out.String(); strings.Contains(body, "6. Or deploy") {
+			t.Errorf("password file %q: a default output path should hide the remote step, got:\n%s", passwordFile, body)
+		}
 	}
 }
 
@@ -1181,8 +1377,8 @@ func TestWizard_OTELCACertPrompt(t *testing.T) {
 		)
 		in := strings.NewReader(strings.Join(inputs, "\n") + "\n")
 		var out, errOut bytes.Buffer
-		got, eof := runWizard(in, &out, &errOut, seed)
-		if eof {
+		got, inputErr := runWizard(in, &out, &errOut, seed)
+		if inputErr != nil {
 			t.Fatalf("unexpected EOF; out=%q err=%q", out.String(), errOut.String())
 		}
 		return got, out.String()

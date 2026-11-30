@@ -11,15 +11,19 @@ import (
 	"github.com/coltconsulting/click-dog/internal/analysis"
 	"github.com/coltconsulting/click-dog/internal/clickhouse"
 	"github.com/coltconsulting/click-dog/internal/config"
+	"github.com/coltconsulting/click-dog/internal/filter"
 	"github.com/coltconsulting/click-dog/internal/model"
+	"github.com/coltconsulting/click-dog/internal/processor"
 )
 
 // buildTraceDrilldownReport runs the read-only drilldown pipeline for a single
 // selected query:
 //
 //  1. resolve trace IDs (from -trace-id directly, or by query-id lookup);
-//  2. fetch spans for those trace IDs without duration-based trace selection;
-//  3. enrich with the query-log row for the selected query ID (non-fatal);
+//  2. fetch spans for those trace IDs without duration-based trace selection,
+//     keeping only what the filters admit (processor.AllowedSpans);
+//  3. enrich with the query-log row for the selected query ID when the filters
+//     admit it (non-fatal);
 //  4. fan out to the similar query-family rollup when requested;
 //  5. fan out to analysis findings filtered to the selected family when
 //     requested (-fanout findings).
@@ -46,6 +50,20 @@ func buildTraceDrilldownReport(ctx context.Context, src traceDrilldownSource, cf
 	}
 
 	lookbackDays := analysisQueryLogLookbackDays(opts.Lookback)
+	// The named query or trace may be one the filters exclude; the report
+	// then omits its spans and query-log row, as scheduled export would.
+	queryFilter, err := filter.NewQueryFilter(cfg.Filters)
+	if err != nil {
+		return analysis.TraceDrilldownReport{}, fmt.Errorf("filters: %w", err)
+	}
+
+	// One labeler for the whole report, so a redacted user, client, or host
+	// keeps the same label in the candidate, the query-log section, and the
+	// findings.
+	labels := opts.labels
+	if labels == nil {
+		labels = dimensionLabelerFor(opts.RedactDimensions)
+	}
 
 	candidate := &analysis.QueryCandidate{Source: report.Source, QueryID: opts.QueryID}
 	// Seed the candidate from the selected current-query row (if any) so the
@@ -53,13 +71,28 @@ func buildTraceDrilldownReport(ctx context.Context, src traceDrilldownSource, cf
 	// preview) is present in the report even when no query-log row materializes.
 	// A later query-log row overlays this with the finished stats.
 	if opts.currentCandidate != nil {
-		seeded := candidateFromCurrentQuery(*opts.currentCandidate, opts.RedactDimensions)
+		seeded := candidateFromCurrentQuery(*opts.currentCandidate, labels)
 		seeded.QueryID = opts.QueryID
 		candidate = &seeded
 	}
 
-	// Step 1: resolve trace IDs.
+	// The span-log and query_log reads start at the window start. Their rows
+	// carry the server's clock, so when this host's clock is ahead of the
+	// server's they start from the server's own window start instead, and the
+	// window's old edge is not cut off. Without the server's time they keep
+	// the window start.
+	readSince := window.Start
+	if serverNow, err := src.ServerTime(ctx); err == nil {
+		if s := serverNow.Add(-opts.Lookback); s.Before(readSince) {
+			readSince = s
+		}
+	}
+
+	// Step 1: resolve trace IDs, and how far back their spans are read: the
+	// window start for a named trace, the selected query's own start for one
+	// found by query ID.
 	var traceIDs []string
+	spansSince := readSince
 	if opts.TraceID != "" {
 		// Direct path: the operator named the exact trace. Skip the query-id
 		// lookup entirely.
@@ -69,11 +102,11 @@ func buildTraceDrilldownReport(ctx context.Context, src traceDrilldownSource, cf
 		// current source, -wait optionally polls (bounded by both -wait and the
 		// command -timeout via ctx) for the trace to materialize; -wait 0s does a
 		// single shot, identical to the recent/other path.
-		ids, err := resolveTraceIDsWithWait(ctx, src, opts, lookbackDays)
+		ids, queryStart, err := resolveTraceIDsWithWait(ctx, src, opts, lookbackDays, readSince)
 		if err != nil {
 			return analysis.TraceDrilldownReport{}, fmt.Errorf("trace-id lookup failed: %w", err)
 		}
-		traceIDs = ids
+		traceIDs, spansSince = ids, queryStart
 		if len(traceIDs) == 0 {
 			warn := fmt.Sprintf("no trace IDs found for query_id %q in the span log within the lookback window", opts.QueryID)
 			if opts.Source == "current" {
@@ -86,14 +119,29 @@ func buildTraceDrilldownReport(ctx context.Context, src traceDrilldownSource, cf
 
 	// Step 2: fetch spans for the resolved trace IDs (no duration selection).
 	if len(traceIDs) > 0 {
-		spans, err := src.FetchSpansForTraceIDs(ctx, traceIDs, lookbackDays, opts.SpanLimit, cfg.Filters.BlacklistOperations)
+		spans, err := src.FetchSpansForTraceIDs(ctx, traceIDs, lookbackDays, spansSince, opts.SpanLimit, cfg.Filters.BlacklistOperations)
 		if err != nil {
 			return analysis.TraceDrilldownReport{}, fmt.Errorf("span fetch failed: %w", err)
 		}
-		if len(spans) == 0 {
+		fetched := len(spans)
+		if fetched > 0 {
+			spans, err = processor.AllowedSpans(ctx, src, spans, queryFilter, lookbackDays)
+			if err != nil {
+				// Fail closed: without the trace's queries the filters cannot
+				// be decided, so no span is reported.
+				report.Warnings = append(report.Warnings,
+					fmt.Sprintf("trace omitted: the filters could not resolve its queries: %v", err))
+				spans = nil
+			}
+		}
+		switch {
+		case fetched == 0:
 			report.Warnings = append(report.Warnings,
 				"trace IDs resolved but no spans were returned (they may be outside the lookback window or fully blacklisted)")
-		} else {
+		case len(spans) == 0 && err == nil:
+			report.Warnings = append(report.Warnings,
+				"trace omitted: the configured filters exclude it")
+		case len(spans) > 0:
 			report.Trace = summarizeTrace(traceIDs, spans)
 		}
 	}
@@ -103,15 +151,20 @@ func buildTraceDrilldownReport(ctx context.Context, src traceDrilldownSource, cf
 	// query-log section but the candidate is still enriched for the similar
 	// fan-out and identity block.
 	if opts.QueryID != "" {
-		queryLogMap, err := src.FetchQueryLogByQueryIDs(ctx, []string{opts.QueryID}, lookbackDays)
+		// The query finished inside the window, so its finish row was stamped
+		// no earlier than the window start.
+		queryLogMap, err := src.FetchQueryLogByQueryIDs(ctx, []string{opts.QueryID}, lookbackDays, uint64(max(readSince.UnixMicro(), 0)))
 		if err != nil {
 			report.Warnings = append(report.Warnings,
 				fmt.Sprintf("query_log enrichment unavailable: %v", err))
-		} else if ql, ok := queryLogMap[opts.QueryID]; ok {
+		} else if ql, ok := queryLogMap[opts.QueryID]; ok && queryFilter.ShouldFilterQueryLog(ql, processor.OriginatingAddress(ql)) {
+			report.Warnings = append(report.Warnings,
+				fmt.Sprintf("query_log row omitted: the configured filters exclude query_id %q", opts.QueryID))
+		} else if ok {
 			if opts.Fanout.Stats {
-				report.QueryLog = summarizeQueryLog(ql, opts.RedactDimensions)
+				report.QueryLog = summarizeQueryLog(ql, labels)
 			}
-			applyQueryLogToCandidate(candidate, ql, opts.RedactDimensions)
+			applyQueryLogToCandidate(candidate, ql, labels)
 		} else {
 			report.Warnings = append(report.Warnings,
 				fmt.Sprintf("no query_log row found for query_id %q within the lookback window", opts.QueryID))
@@ -135,7 +188,7 @@ func buildTraceDrilldownReport(ctx context.Context, src traceDrilldownSource, cf
 	// zero matching findings all degrade to a warning and an empty findings
 	// section — findings fan-out must never turn a produced report into a failure.
 	if opts.Fanout.Findings {
-		findings, warns := buildTraceFindings(ctx, src, cfg, resolvedPath, opts, window, candidate.NormalizedQueryHash, report.Family)
+		findings, warns := buildTraceFindings(ctx, src, cfg, resolvedPath, opts, labels, window, candidate.NormalizedQueryHash, report.Family)
 		report.Findings = findings
 		report.Warnings = append(report.Warnings, warns...)
 	}
@@ -162,7 +215,7 @@ func buildTraceDrilldownReport(ctx context.Context, src traceDrilldownSource, cf
 // and the rollup/coverage state they describe is surfaced as report warnings
 // instead. Everything degrades to a warning: a zero hash, an analysis-input
 // error, or zero matches yields an empty findings section, never a failure.
-func buildTraceFindings(ctx context.Context, src traceDrilldownSource, cfg *config.Config, resolvedPath string, opts analyzeTraceOptions, window analysis.AnalysisWindow, normalizedHash uint64, family *analysis.FamilySummary) ([]analysis.Finding, []string) {
+func buildTraceFindings(ctx context.Context, src traceDrilldownSource, cfg *config.Config, resolvedPath string, opts analyzeTraceOptions, labels *dimensionLabeler, window analysis.AnalysisWindow, normalizedHash uint64, family *analysis.FamilySummary) ([]analysis.Finding, []string) {
 	if normalizedHash == 0 {
 		if !src.QueryLogNormalizedSupported() {
 			return nil, []string{"findings fan-out skipped: normalized_query_hash is not supported on this ClickHouse"}
@@ -181,6 +234,7 @@ func buildTraceFindings(ctx context.Context, src traceDrilldownSource, cfg *conf
 		MinExecutions:      3,
 		FamilyLimit:        200,
 		QueryPreviewLength: traceNormalizedQueryPreviewLength,
+		labels:             labels,
 	}
 	input, err := buildAnalysisInput(ctx, src, cfg, resolvedPath, queriesOpts, window)
 	if err != nil {
@@ -252,13 +306,19 @@ func findingHasHash(f analysis.Finding, hashStr string) bool {
 // a context-cancellation error from a fetch (the -timeout firing mid-poll) is a
 // clean stop — expected when waiting — and degrades to a missing-trace warning;
 // any other poll error still propagates as a required-lookup failure.
-func resolveTraceIDsWithWait(ctx context.Context, src traceDrilldownSource, opts analyzeTraceOptions, lookbackDays int) ([]string, error) {
-	ids, err := src.FetchTraceIDsByQueryID(ctx, opts.QueryID, lookbackDays, opts.SpanLimit)
+//
+// since is the start of the report window: the lookup reads only span-log
+// rows that finished in it (less the reader's small margin), because a query
+// selected from the window, or still running, finished no earlier. The
+// returned time is the earliest start of the matched query spans, the floor of
+// the span fetch; it is the zero time when no trace was found.
+func resolveTraceIDsWithWait(ctx context.Context, src traceDrilldownSource, opts analyzeTraceOptions, lookbackDays int, since time.Time) ([]string, time.Time, error) {
+	ids, queryStart, err := src.FetchTraceIDsByQueryID(ctx, opts.QueryID, lookbackDays, since, opts.SpanLimit)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if len(ids) > 0 || opts.Wait <= 0 {
-		return ids, nil
+		return ids, queryStart, nil
 	}
 
 	// Bound the poll by -wait. Each recheck is scheduled at
@@ -271,7 +331,7 @@ func resolveTraceIDsWithWait(ctx context.Context, src traceDrilldownSource, opts
 		remaining := time.Until(waitDeadline)
 		if remaining <= 0 {
 			// -wait elapsed without the trace materializing: stop polling.
-			return ids, nil
+			return ids, queryStart, nil
 		}
 		sleep := traceWaitPollInterval
 		if remaining < sleep {
@@ -284,21 +344,21 @@ func resolveTraceIDsWithWait(ctx context.Context, src traceDrilldownSource, opts
 			// (empty) so the caller degrades to a missing-trace warning, not a
 			// failure. The drilldown is best-effort for running queries.
 			timer.Stop()
-			return ids, nil
+			return ids, queryStart, nil
 		case <-timer.C:
 		}
-		polled, perr := src.FetchTraceIDsByQueryID(ctx, opts.QueryID, lookbackDays, opts.SpanLimit)
+		polled, polledStart, perr := src.FetchTraceIDsByQueryID(ctx, opts.QueryID, lookbackDays, since, opts.SpanLimit)
 		if perr != nil {
 			// A ctx-cancellation mid-poll is the expected -timeout-bounded stop:
 			// degrade to the last-known (empty) result rather than fail.
 			if ctx.Err() != nil {
-				return ids, nil
+				return ids, queryStart, nil
 			}
-			return nil, perr
+			return nil, time.Time{}, perr
 		}
-		ids = polled
+		ids, queryStart = polled, polledStart
 		if len(ids) > 0 {
-			return ids, nil
+			return ids, queryStart, nil
 		}
 	}
 }
@@ -337,12 +397,14 @@ func buildSimilarFamily(ctx context.Context, src traceDrilldownSource, normalize
 			}
 		}
 	}
-	return nil, []string{fmt.Sprintf("similar fan-out: no query-family rollup contains normalized_query_hash %d in the window", normalizedHash)}
+	return nil, []string{fmt.Sprintf("similar fan-out: no query-family rollup contains normalized_query_hash %d in the window; rollups count client queries only, not a distributed query's secondary queries", normalizedHash)}
 }
 
 // familySummaryFromRollup maps a rollup to the bounded FamilySummary. The
 // representative query is bounded with the same preview posture as the rest of
 // the report; member hashes are rendered as decimal strings for stable JSON.
+// Stats carries the rollup's numbers only: its top users, clients, tables, and
+// exceptions stay out, so the summary needs no redaction.
 func familySummaryFromRollup(rollup model.QueryFamilyRollup) *analysis.FamilySummary {
 	hashes := make([]string, 0, len(rollup.MemberHashesSorted))
 	for _, h := range rollup.MemberHashesSorted {
@@ -352,6 +414,19 @@ func familySummaryFromRollup(rollup model.QueryFamilyRollup) *analysis.FamilySum
 		FamilyID:            rollup.FamilyID,
 		RepresentativeQuery: boundedPreview(rollup.RepresentativeQuery, traceNormalizedQueryPreviewLength),
 		MemberHashes:        hashes,
+		Stats: &analysis.FamilyStatsSummary{
+			ExecutionCount:  rollup.Stats.ExecutionCount,
+			SuccessfulCount: rollup.Stats.SuccessfulCount,
+			FailedCount:     rollup.Stats.FailedCount,
+			FailureRate:     rollup.Stats.FailureRate,
+			P95DurationMs:   rollup.Stats.P95DurationMs,
+			P99DurationMs:   rollup.Stats.P99DurationMs,
+			MaxMemoryUsage:  rollup.Stats.MaxMemoryUsage,
+			P95ReadRows:     rollup.Stats.P95ReadRows,
+			P95ReadBytes:    rollup.Stats.P95ReadBytes,
+			FirstSeen:       rollup.Stats.FirstSeen.UTC(),
+			LastSeen:        rollup.Stats.LastSeen.UTC(),
+		},
 	}
 }
 
@@ -417,8 +492,9 @@ func summarizeTrace(traceIDs []string, spans []model.OpenTelemetrySpan) *analysi
 
 // summarizeQueryLog maps a query-log row into the bounded report summary. Raw
 // query text is never copied; only the normalized preview (truncated) is
-// carried. Redaction blanks the user/client/host dimension values.
-func summarizeQueryLog(ql model.QueryLog, redact bool) *analysis.QueryLogSummary {
+// carried. A non-nil labeler replaces the user/client/host dimension values
+// with report-local labels.
+func summarizeQueryLog(ql model.QueryLog, labels *dimensionLabeler) *analysis.QueryLogSummary {
 	summary := &analysis.QueryLogSummary{
 		QueryID:             ql.QueryID,
 		QueryKind:           ql.QueryKind,
@@ -437,49 +513,26 @@ func summarizeQueryLog(ql model.QueryLog, redact bool) *analysis.QueryLogSummary
 		NormalizedQueryHash: ql.NormalizedQueryHash,
 		NormalizedQuery:     boundedPreview(ql.NormalizedQuery, traceNormalizedQueryPreviewLength),
 	}
-	if redact {
-		summary.User = redactValue(ql.User, "user")
-		summary.ClientName = redactValue(ql.ClientName, "client_name")
-		summary.ClientHostname = redactValue(ql.ClientHostname, "client_hostname")
-		summary.ClientAddress = redactValue(ql.ClientAddress, "client_address")
-	} else {
-		summary.User = ql.User
-		summary.ClientName = ql.ClientName
-		summary.ClientHostname = ql.ClientHostname
-		summary.ClientAddress = ql.ClientAddress
-	}
+	summary.User = labels.label("user", ql.User)
+	summary.ClientName = labels.label("client_name", ql.ClientName)
+	summary.ClientHostname = labels.label("client_hostname", ql.ClientHostname)
+	summary.ClientAddress = labels.label("client_address", ql.ClientAddress)
 	return summary
 }
 
 // applyQueryLogToCandidate copies the query-log metadata onto the selected
 // candidate so the candidate identity block is populated even when search
 // (later phases) did not provide it.
-func applyQueryLogToCandidate(c *analysis.QueryCandidate, ql model.QueryLog, redact bool) {
+func applyQueryLogToCandidate(c *analysis.QueryCandidate, ql model.QueryLog, labels *dimensionLabeler) {
 	c.EventTime = ql.EventTime.UTC()
 	c.QueryDurationMs = ql.QueryDurationMs
 	c.QueryKind = ql.QueryKind
 	c.NormalizedQueryHash = ql.NormalizedQueryHash
 	c.NormalizedQuery = boundedPreview(ql.NormalizedQuery, traceNormalizedQueryPreviewLength)
-	if redact {
-		c.User = redactValue(ql.User, "user")
-		c.ClientName = redactValue(ql.ClientName, "client_name")
-		c.ClientHostname = redactValue(ql.ClientHostname, "client_hostname")
-		c.ClientAddress = redactValue(ql.ClientAddress, "client_address")
-	} else {
-		c.User = ql.User
-		c.ClientName = ql.ClientName
-		c.ClientHostname = ql.ClientHostname
-		c.ClientAddress = ql.ClientAddress
-	}
-}
-
-// redactValue blanks a non-empty dimension value to a stable placeholder. The
-// posture matches analyze queries: raw values are omitted, presence is kept.
-func redactValue(value, dimension string) string {
-	if value == "" {
-		return ""
-	}
-	return "redacted_" + dimension
+	c.User = labels.label("user", ql.User)
+	c.ClientName = labels.label("client_name", ql.ClientName)
+	c.ClientHostname = labels.label("client_hostname", ql.ClientHostname)
+	c.ClientAddress = labels.label("client_address", ql.ClientAddress)
 }
 
 // boundedPreview truncates a (already normalized) preview string to at most max

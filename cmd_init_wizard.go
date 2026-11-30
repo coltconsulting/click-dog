@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -89,14 +90,15 @@ func runInitWizard(in io.Reader, out, errOut io.Writer, fs *flag.FlagSet, chHost
 		}
 	})
 
-	a, eof := runWizard(in, out, errOut, defaults)
+	a, inputErr := runWizard(in, out, errOut, defaults)
 	// EOF mid-wizard means stdin closed before the user finished answering.
 	// Without this check, the wizard would happily write a config full of
 	// silent defaults for the unanswered tail (e.g. localhost:9181 Keeper
 	// hosts the user never picked). Refuse the write and exit non-zero so
-	// the user re-runs with the full input.
-	if eof {
-		_, _ = fmt.Fprintf(errOut, "Error: stdin closed before all wizard questions were answered; not writing %s\n", outputPath)
+	// the user re-runs with the full input. An over-long line stops the
+	// wizard the same way.
+	if inputErr != nil {
+		_, _ = fmt.Fprintf(errOut, "Error: %v; not writing %s\n", inputErr, outputPath)
 		return 1
 	}
 	// The wizard doesn't prompt for the secret file path (it's an install.sh /
@@ -157,30 +159,55 @@ func writeWizardSummary(out io.Writer, a wizardAnswers) {
 	}
 }
 
+// installerSecretFile is where install.sh writes the ClickHouse password
+// (SECRET_FILE there). A YAML that reads its password from any other path
+// needs that file on the host already.
+const installerSecretFile = "/etc/click-dog/.secret"
+
 // writeWizardNextSteps prints a copy-paste-friendly checklist for what to do
 // with the freshly written config. --config is omitted from the suggested
-// commands when the output path is one ResolveConfigPath will find on its own
-// (the bare relative default or the canonical system install location), so the
-// commands are as short as they can be for the common cases.
+// commands only for the canonical system install location, which
+// ResolveConfigPath tries first. The bare relative default is passed as
+// ./click-dog.yaml: --config click-dog.yaml counts as no --config, so it
+// would read /etc/click-dog/click-dog.yaml first when that exists.
 func writeWizardNextSteps(out io.Writer, a wizardAnswers, outputPath string) {
-	cfgFlag := ""
 	clean := filepath.Clean(outputPath)
-	if clean != config.DefaultConfigFlag && clean != config.DefaultConfigPath {
-		cfgFlag = " --config " + outputPath
+	cfgFlag := " --config " + outputPath
+	switch clean {
+	case config.DefaultConfigPath:
+		cfgFlag = ""
+	case config.DefaultConfigFlag:
+		cfgFlag = " --config ./" + config.DefaultConfigFlag
 	}
 	_, _ = fmt.Fprintln(out)
 	_, _ = fmt.Fprintln(out, "Next steps:")
 	_, _ = fmt.Fprintln(out, "  1. Set credentials:")
+	var envSecrets, envSecretWords []string
 	if a.CHPasswordFile != "" {
 		// File-based secret: the config reads the password from this path, so
 		// there's nothing to export — write the raw secret to the file (0600)
 		// instead. Mirrors install.sh, which provisions this file for the unit.
 		_, _ = fmt.Fprintf(out, "       write the ClickHouse password to %s (mode 0600)\n", a.CHPasswordFile)
 	} else {
-		_, _ = fmt.Fprintln(out, "       export CLICKHOUSE_PASSWORD=...")
+		envSecrets = append(envSecrets, "CLICKHOUSE_PASSWORD")
+		envSecretWords = append(envSecretWords, "the ClickHouse password and Enter")
 	}
 	if a.SplunkHECEnabled {
-		_, _ = fmt.Fprintln(out, "       export SPLUNK_HEC_TOKEN=...")
+		envSecrets = append(envSecrets, "SPLUNK_HEC_TOKEN")
+		envSecretWords = append(envSecretWords, "the Splunk HEC token and Enter")
+	}
+	if len(envSecrets) > 0 {
+		// read -rs keeps each secret off the screen and out of shell
+		// history, which `export NAME=secret` would put in both; IFS= keeps
+		// blanks at either end of it. One line reads them all: a shell
+		// without bracketed paste runs pasted lines one at a time, so a read
+		// would take a second pasted line as its secret.
+		reads := make([]string, len(envSecrets))
+		for i, name := range envSecrets {
+			reads[i] = "IFS= read -rs " + name
+		}
+		_, _ = fmt.Fprintf(out, "       read waits for %s, and shows nothing:\n", strings.Join(envSecretWords, ", then "))
+		_, _ = fmt.Fprintf(out, "       %s && export %s\n", strings.Join(reads, " && "), strings.Join(envSecrets, " "))
 	}
 	if a.OTELCACert != "" {
 		_, _ = fmt.Fprintf(out, "       place the collector CA certificate at %s\n", a.OTELCACert)
@@ -202,24 +229,56 @@ func writeWizardNextSteps(out io.Writer, a wizardAnswers, outputPath string) {
 	if clean != config.DefaultConfigFlag && clean != config.DefaultConfigPath {
 		base := filepath.Base(outputPath)
 		_, _ = fmt.Fprintln(out, "  6. Or deploy to a remote Linux host with systemd.")
-		_, _ = fmt.Fprintln(out, "     Copy the YAML, then download the current installer on the target.")
-		_, _ = fmt.Fprintln(out, "     It always checks the release archive SHA-256; with cosign installed it")
-		_, _ = fmt.Fprintln(out, "     also authenticates the signed manifest. Cosign is recommended, not required.")
-		if a.CHPasswordFile != "" {
-			// File-based config: the systemd unit ships no EnvironmentFile, so
-			// an env export on the target never reaches the service. The
-			// password must be passed to install.sh at install time — it writes
-			// the raw 0600 secret to the password_file path the YAML points at.
-			_, _ = fmt.Fprintf(out, "     The YAML reads the password from %s; pass CLICKHOUSE_PASSWORD at\n", a.CHPasswordFile)
-			_, _ = fmt.Fprintln(out, "     install time so install.sh writes that file (0600). The ClickHouse")
-			_, _ = fmt.Fprintln(out, "     user named in the YAML must already exist with that password:")
-			_, _ = fmt.Fprintf(out, "       scp %s HOST:/tmp/\n", outputPath)
-			_, _ = fmt.Fprintf(out, "       ssh HOST 'curl -fsSL https://github.com/coltconsulting/click-dog/releases/latest/download/install.sh -o /tmp/install.sh && sudo CLICKHOUSE_PASSWORD=... bash /tmp/install.sh install -f /tmp/%s --systemd'\n", base)
-		} else {
-			_, _ = fmt.Fprintln(out, "     The YAML owns clickhouse.username/password, so make sure that")
-			_, _ = fmt.Fprintln(out, "     ClickHouse user exists and CLICKHOUSE_PASSWORD matches it:")
-			_, _ = fmt.Fprintf(out, "       scp %s HOST:/tmp/\n", outputPath)
-			_, _ = fmt.Fprintf(out, "       ssh HOST 'curl -fsSL https://github.com/coltconsulting/click-dog/releases/latest/download/install.sh -o /tmp/install.sh && sudo bash /tmp/install.sh install -f /tmp/%s --systemd'\n", base)
+		rerun := fmt.Sprintf("click-dog init --wizard --ch-password-file %s --output %s --force", installerSecretFile, outputPath)
+		switch {
+		case a.CHPasswordFile == "":
+			// password: ${CLICKHOUSE_PASSWORD} never reaches a systemd
+			// service: the unit sets no environment.
+			_, _ = fmt.Fprintln(out, "     This YAML reads the password from CLICKHOUSE_PASSWORD, which the")
+			_, _ = fmt.Fprintln(out, "     systemd unit never sets. For install.sh, write it again with the")
+			_, _ = fmt.Fprintln(out, "     password file install.sh fills in:")
+			_, _ = fmt.Fprintf(out, "       %s\n", rerun)
+		case a.SplunkHECEnabled:
+			// token: ${SPLUNK_HEC_TOKEN} fails install.sh's validate step,
+			// and the service would never see it either. init has no
+			// token-file option, so there are no commands to give.
+			_, _ = fmt.Fprintln(out, "     This YAML reads the Splunk HEC token from SPLUNK_HEC_TOKEN, which the")
+			_, _ = fmt.Fprintln(out, "     systemd unit never sets, so install.sh cannot install it as written.")
+			_, _ = fmt.Fprintln(out, "     Switch the exporter to token_file first (Splunk HEC page in the docs).")
+		default:
+			_, _ = fmt.Fprintln(out, "     Copy the YAML, then download the current installer on the target.")
+			_, _ = fmt.Fprintln(out, "     It always checks the release archive SHA-256; with cosign installed it")
+			_, _ = fmt.Fprintln(out, "     also authenticates the signed manifest. Cosign is recommended, not required.")
+			// The systemd unit ships no EnvironmentFile, so the password
+			// reaches the service only through a file. install.sh writes
+			// one, from CLICKHOUSE_PASSWORD; read on the host, the password
+			// never lands on a command line.
+			if a.CHPasswordFile == installerSecretFile {
+				_, _ = fmt.Fprintf(out, "     The YAML reads the password from %s, which install.sh writes\n", a.CHPasswordFile)
+				_, _ = fmt.Fprintln(out, "     (mode 0600) from CLICKHOUSE_PASSWORD.")
+			} else {
+				_, _ = fmt.Fprintf(out, "     install.sh writes the password to %s, but the YAML reads\n", installerSecretFile)
+				_, _ = fmt.Fprintf(out, "     %s, so the host must already have that file, readable by\n", a.CHPasswordFile)
+				_, _ = fmt.Fprintln(out, "     the click-dog user. To use the file install.sh writes instead:")
+				_, _ = fmt.Fprintf(out, "       %s\n", rerun)
+			}
+			_, _ = fmt.Fprintln(out, "     The ClickHouse user named in the YAML must already exist with that password.")
+			if a.OTELCACert != "" {
+				_, _ = fmt.Fprintf(out, "     The config reads the collector CA certificate at %s when it\n", a.OTELCACert)
+				_, _ = fmt.Fprintln(out, "     loads, so place it on the host before installing.")
+			}
+			// One line: scp asking to trust the host or for a password would
+			// discard a pasted ssh line, which would never run.
+			_, _ = fmt.Fprintf(out, "       scp %s HOST:/tmp/ && ssh -t HOST\n", outputPath)
+			_, _ = fmt.Fprintln(out, "     Then, on the host, read the password into the environment rather than")
+			_, _ = fmt.Fprintln(out, "     type it after CLICKHOUSE_PASSWORD= on the command line, where process")
+			_, _ = fmt.Fprintln(out, "     listings show it and shell history records it. read waits for the")
+			_, _ = fmt.Fprintln(out, "     password and Enter, and shows nothing:")
+			_, _ = fmt.Fprintln(out, "       curl -fsSL https://github.com/coltconsulting/click-dog/releases/latest/download/install.sh -o /tmp/install.sh")
+			// One line: pasted on its own line after the read, the install
+			// command would become the password in a shell without
+			// bracketed paste.
+			_, _ = fmt.Fprintf(out, "       IFS= read -rs CLICKHOUSE_PASSWORD && export CLICKHOUSE_PASSWORD && sudo --preserve-env=CLICKHOUSE_PASSWORD bash /tmp/install.sh install -f /tmp/%s --systemd\n", base)
 		}
 	}
 }
@@ -302,22 +361,37 @@ func resolveCHUser(profile, user string) string {
 	return defaultMonitorUser
 }
 
-// wizPrompter wraps a bufio.Reader and tracks whether any read hit EOF.
-// runWizard surfaces the flag back to the caller (via the second return
-// value) so a truncated stdin doesn't silently produce a config file using
-// defaults for every unanswered prompt.
+// wizPrompter wraps a bufio.Reader and tracks whether input stopped early.
+// runWizard surfaces that back to the caller (via its error return) so a
+// truncated stdin doesn't silently produce a config file using defaults for
+// every unanswered prompt.
 type wizPrompter struct {
-	r      *bufio.Reader
+	r *bufio.Reader
+	// sawEOF is set when input ends or a line is too long. Every prompt loop
+	// stops on it, so an over-long line ends the wizard like a closed stdin:
+	// the rest of that line cannot be skipped when it never ends.
 	sawEOF bool
+	// lineTooLong is set when a line exceeded maxPromptLineBytes.
+	lineTooLong bool
 }
 
 // readLine reads one line, trimmed. Mirrors the package-level readLine's
 // "EOF or read error with no buffered data → return empty" contract so
 // existing tests that drain stdin cleanly still work; the difference is
 // that sawEOF flips on the first such read so the caller can refuse to
-// commit results.
+// commit results. A line over maxPromptLineBytes returns "" and stops input.
 func (w *wizPrompter) readLine() string {
-	line, err := w.r.ReadString('\n')
+	if w.lineTooLong {
+		// Later prompts still call readLine; reading on would only consume
+		// another bound's worth of the same endless line.
+		return ""
+	}
+	line, err := readPromptLine(w.r)
+	if errors.Is(err, errPromptLineTooLong) {
+		w.sawEOF = true
+		w.lineTooLong = true
+		return ""
+	}
 	if err != nil {
 		w.sawEOF = true
 		if line == "" {
@@ -327,16 +401,30 @@ func (w *wizPrompter) readLine() string {
 	return strings.TrimSpace(line)
 }
 
+// err explains why input stopped early, or returns nil when it did not.
+func (w *wizPrompter) err() error {
+	switch {
+	case w.lineTooLong:
+		return errPromptLineTooLong
+	case w.sawEOF:
+		return errWizardStdinClosed
+	}
+	return nil
+}
+
+// errWizardStdinClosed reports that stdin ended before the wizard finished.
+var errWizardStdinClosed = errors.New("stdin closed before all wizard questions were answered")
+
 // runWizard executes the interactive configurator. The caller passes in the
 // starting defaults (typically defaultWizardAnswers overlaid with any flags
-// the user supplied) and gets back the populated struct plus a boolean
-// indicating whether stdin closed mid-wizard. runInitWizard treats true as
-// "don't write the file".
+// the user supplied) and gets back the populated struct plus an error when
+// input stopped mid-wizard: stdin closed or a line was too long.
+// runInitWizard treats an error as "don't write the file".
 //
 // Empty input keeps the default. Invalid yes/no, profile, or port responses
 // re-prompt rather than exit — eight earlier answers shouldn't be wiped by a
 // typo on question nine.
-func runWizard(in io.Reader, out, errOut io.Writer, a wizardAnswers) (wizardAnswers, bool) {
+func runWizard(in io.Reader, out, errOut io.Writer, a wizardAnswers) (wizardAnswers, error) {
 	w := &wizPrompter{r: bufio.NewReader(in)}
 
 	_, _ = fmt.Fprintln(out, "click-dog configurator — answer a few questions to generate a starter config.")
@@ -409,7 +497,7 @@ func runWizard(in io.Reader, out, errOut io.Writer, a wizardAnswers) (wizardAnsw
 			a.KeeperHosts = nil
 		}
 	}
-	return a, w.sawEOF
+	return a, w.err()
 }
 
 // promptTopology asks for the deployment topology: sidecar (one reader per node,
@@ -636,16 +724,17 @@ func renderWizardYAML(a wizardAnswers) string {
 		fmt.Fprintf(&b, "  cluster: %s\n", yamlScalar(a.Cluster))
 		b.WriteString("  use_cluster_queries: true\n")
 	}
-	// Profile-specific clickhouse: hardening. Production now carries the
-	// connection-cap + query-timeout knobs install.sh used to emit
-	// unconditionally; paranoid stacks tighter limits on top.
+	// Profile-specific clickhouse: hardening. Production carries the
+	// connection-cap + query-timeout knobs; paranoid stacks tighter limits
+	// on top.
 	b.WriteString(clickhouseHardeningForProfile(a.Profile))
 	b.WriteByte('\n')
 
 	// Emitted for every profile: the operator deciding where spans go is the
 	// same one who must choose the query-text privacy posture below.
 	b.WriteString("# filters.query_text_mode controls whether raw SQL crosses the export boundary.\n")
-	b.WriteString("# Use normalized_only or none for privacy-sensitive production environments.\n")
+	b.WriteString("# The default, normalized_only, keeps SQL literals out of exports; set raw\n")
+	b.WriteString("# only if the backend may store them.\n")
 	b.WriteString("# See https://click-dog.com/filtering/#query-text-export-modes.\n")
 	b.WriteString("exporters:\n")
 	b.WriteString("  otel:\n")
@@ -726,10 +815,9 @@ func yamlScalar(s string) string {
 // hardening lines (each already indented two spaces). Returns empty for
 // profiles that don't add hardening. Mirrors examples/click-dog-*.yaml.
 //
-// `production` carries the modest connection-cap + 30s query timeout that
-// install.sh emitted unconditionally pre-unification; without these the
-// monitor could exhaust pooled connections under load. `paranoid` doubles
-// down (1 conn, 5s timeout, half-default memory) for tighter envelopes.
+// `production` carries a modest connection cap + 30s query timeout; without
+// these the monitor could exhaust pooled connections under load. `paranoid`
+// doubles down (1 conn, 5s timeout, half-default memory) for tighter envelopes.
 func clickhouseHardeningForProfile(profile string) string {
 	switch profile {
 	case "production":
@@ -750,8 +838,7 @@ func clickhouseHardeningForProfile(profile string) string {
 // metricsSectionForProfile returns the metrics: block (each line at column
 // 0) for the named profile, or empty for profiles that opt out.
 //
-// `production` enables the Prometheus scrape on :9090 by default — install.sh
-// emitted this block unconditionally pre-unification, and operators
+// `production` enables the Prometheus scrape on :9090 by default — operators
 // shipping a production install almost certainly want scrape coverage. It also
 // turns on the OTLP self-metrics push (`otlp.enabled`), which reuses
 // `exporters.otel[0]` — without it the shipped Datadog "Click-Dog: Health"
@@ -798,10 +885,9 @@ func healthSectionForProfile(profile string) string {
 // would otherwise hand the user a misconfigured starter under the name
 // they asked for.
 //
-// The production filters: block now carries the `blacklist_operations`
-// list install.sh emitted pre-unification. These drop high-volume
-// engine-internal spans (MergeTree* / VFSWrite / ConcurrentJoin /
-// QueryPipelineEx) at the SQL level, cutting ingest cost ~90-99%.
+// The production filters: block carries a `blacklist_operations` list that
+// drops high-volume engine-internal spans (MergeTree* / VFSWrite /
+// ConcurrentJoin / QueryPipelineEx) at the SQL level.
 func monitorSectionForProfile(profile string) string {
 	switch profile {
 	case "production":
@@ -809,8 +895,8 @@ func monitorSectionForProfile(profile string) string {
   enabled: true
   min_trace_duration_ms: 1000
   check_interval_s: 30
-  max_spans_per_cycle: 1000
-  dedup_cache_size: 10000
+  max_spans_per_cycle: 5000
+  dedup_cache_size: 100000
   circuit_breaker:
     enabled: true
     failure_threshold: 3
@@ -822,7 +908,7 @@ func monitorSectionForProfile(profile string) string {
     backoff_factor: 2.0
 
 filters:
-  query_text_mode: raw # raw | redacted | normalized_only | none
+  query_text_mode: normalized_only # raw | redacted | normalized_only | none
   blacklist_queries:
     - "^SYSTEM"
     - "^INSERT INTO.*\\.inner\\."
@@ -847,7 +933,7 @@ filters:
 # Health dashboard's "spans with query_id" tile toward zero and inflates ingest
 # ~10-100x. The production profile enables this list; uncomment to use it here.
 # filters:
-#   query_text_mode: raw # raw | redacted | normalized_only | none
+#   query_text_mode: normalized_only # raw | redacted | normalized_only | none
 #   blacklist_operations:
 #     - "MergeTreeSource"
 #     - "MergeTreeMarksLoader"
@@ -864,7 +950,7 @@ filters:
   min_trace_duration_ms: 5000
   check_interval_s: 60
   lookback_buffer_s: 30
-  max_spans_per_cycle: 100
+  max_spans_per_cycle: 500
   batch_size: 50
   batch_delay_ms: 100
   dedup_cache_size: 5000

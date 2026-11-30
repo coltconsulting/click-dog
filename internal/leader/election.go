@@ -86,6 +86,10 @@ type LeaderElection struct {
 	onPromoted func()        // called when this instance becomes leader
 	onDemoted  func()        // called when this instance loses leadership
 
+	// followerChecks counts the leadership checks that found another
+	// instance leading. See FollowerChecks.
+	followerChecks atomic.Uint64
+
 	reconnectAttempts int // consecutive reconnect failures, indexes into reconnectBackoff
 
 	// mu guards conn, events, myNode, mySeq, and closed. Use RLock when
@@ -572,6 +576,15 @@ func (le *LeaderElection) Epoch() uint64 {
 	return le.epoch.Load()
 }
 
+// FollowerChecks returns how many leadership checks have found another
+// instance leading. A value that has moved since an exporting cycle means
+// another instance may have been the leader, and exported, in the meantime;
+// one that has not moved means this instance was never a follower in between,
+// even across a session expiry and re-election.
+func (le *LeaderElection) FollowerChecks() uint64 {
+	return le.followerChecks.Load()
+}
+
 // failOpen drops election state after an unexpected Run() exit so the export
 // gate stops treating this instance as a standby. A dead election goroutine
 // must never leave a cluster reader permanently gated (Joined()==true,
@@ -738,6 +751,10 @@ func (le *LeaderElection) checkLeadership() error {
 	} else if !isNowLeader && wasLeader {
 		clicklog.Info("This instance is no longer the leader (leader is %s, we are %s)", children[0], mySeq)
 		le.handleDemotion()
+	}
+
+	if !isNowLeader {
+		le.followerChecks.Add(1)
 	}
 
 	if isNowLeader {

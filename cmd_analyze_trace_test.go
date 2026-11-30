@@ -26,10 +26,13 @@ import (
 type fakeTraceSource struct {
 	traceIDs    []string
 	traceIDsErr error
-	spans       []model.OpenTelemetrySpan
-	spansErr    error
-	queryLog    map[string]model.QueryLog
-	queryLogErr error
+	// traceIDStart is the earliest query-span start the bridge reports with
+	// a non-empty match.
+	traceIDStart time.Time
+	spans        []model.OpenTelemetrySpan
+	spansErr     error
+	queryLog     map[string]model.QueryLog
+	queryLogErr  error
 
 	candidates    []model.QueryLog
 	candidatesErr error
@@ -57,19 +60,30 @@ type fakeTraceSource struct {
 	traceIDsByCall       [][]string
 	traceIDCallCount     int
 
+	// traceQueriesErr fails the per-trace filter lookup.
+	traceQueriesErr error
+
+	// serverNow is the server's clock; zero makes ServerTime fail.
+	serverNow time.Time
+
 	traceIDQueryID   string
+	traceIDSince     time.Time
 	spanTraceIDs     []string
+	spanSince        time.Time
 	spanBlacklist    []string
 	queryLogQueryIDs []string
+	queryLogStartUs  uint64
 	candidateOpts    clickhouse.RecentQueryCandidateOptions
 	currentOpts      clickhouse.CurrentQueryCandidateOptions
 	rollupOpts       clickhouse.QueryFamilyRollupOptions
 }
 
-func (f *fakeTraceSource) FetchTraceIDsByQueryID(_ context.Context, queryID string, _, _ int) ([]string, error) {
+func (f *fakeTraceSource) FetchTraceIDsByQueryID(_ context.Context, queryID string, _ int, since time.Time, _ int) ([]string, time.Time, error) {
 	f.traceIDQueryID = queryID
+	f.traceIDSince = since
 	call := f.traceIDCallCount
 	f.traceIDCallCount++
+	ids := f.traceIDs
 	// traceIDsByCall models -wait polling: each successive call returns the
 	// next configured result (the last entry repeats once exhausted), so a test
 	// can make the trace materialize on the Nth poll.
@@ -77,19 +91,31 @@ func (f *fakeTraceSource) FetchTraceIDsByQueryID(_ context.Context, queryID stri
 		if call >= len(f.traceIDsByCall) {
 			call = len(f.traceIDsByCall) - 1
 		}
-		return f.traceIDsByCall[call], f.traceIDsErr
+		ids = f.traceIDsByCall[call]
 	}
-	return f.traceIDs, f.traceIDsErr
+	if len(ids) == 0 {
+		return ids, time.Time{}, f.traceIDsErr
+	}
+	return ids, f.traceIDStart, f.traceIDsErr
 }
 
-func (f *fakeTraceSource) FetchSpansForTraceIDs(_ context.Context, traceIDs []string, _, _ int, blacklist []string) ([]model.OpenTelemetrySpan, error) {
+func (f *fakeTraceSource) ServerTime(context.Context) (time.Time, error) {
+	if f.serverNow.IsZero() {
+		return time.Time{}, errors.New("server time unavailable")
+	}
+	return f.serverNow, nil
+}
+
+func (f *fakeTraceSource) FetchSpansForTraceIDs(_ context.Context, traceIDs []string, _ int, since time.Time, _ int, blacklist []string) ([]model.OpenTelemetrySpan, error) {
 	f.spanTraceIDs = traceIDs
+	f.spanSince = since
 	f.spanBlacklist = blacklist
 	return f.spans, f.spansErr
 }
 
-func (f *fakeTraceSource) FetchQueryLogByQueryIDs(_ context.Context, queryIDs []string, _ int) (map[string]model.QueryLog, error) {
+func (f *fakeTraceSource) FetchQueryLogByQueryIDs(_ context.Context, queryIDs []string, _ int, earliestStartUs uint64) (map[string]model.QueryLog, error) {
 	f.queryLogQueryIDs = queryIDs
+	f.queryLogStartUs = earliestStartUs
 	return f.queryLog, f.queryLogErr
 }
 
@@ -184,6 +210,19 @@ func fakeCurrentMatches(ql model.QueryLog, needle string, normalized bool) bool 
 }
 
 func (f *fakeTraceSource) QueryLogNormalizedSupported() bool { return f.normalized }
+func (f *fakeTraceSource) QueryLogOperationSupported() bool  { return false }
+
+func (f *fakeTraceSource) FetchTraceNodes(_ context.Context, traceIDs []uuid.UUID, _ int, _ uint64, _ model.AncestorRead) (map[uuid.UUID][]model.TraceNode, error) {
+	if f.traceQueriesErr != nil {
+		return nil, f.traceQueriesErr
+	}
+	all := append(append([]model.OpenTelemetrySpan(nil), f.spans...), f.analysisSpans...)
+	return fakeTraceNodes(all, traceIDs), nil
+}
+
+func (f *fakeTraceSource) FetchQueryOrigins(_ context.Context, queryIDs []string, _ int, _ uint64) (map[string]model.QueryOrigin, error) {
+	return fakeQueryOrigins(f.queryLog, queryIDs), nil
+}
 
 func (f *fakeTraceSource) FetchQueryFamilyRollups(_ context.Context, opts clickhouse.QueryFamilyRollupOptions) ([]model.QueryFamilyRollup, error) {
 	f.rollupOpts = opts
@@ -194,8 +233,8 @@ func (f *fakeTraceSource) FetchQueryFamilyRollups(_ context.Context, opts clickh
 // fake satisfy queryAnalysisSource (embedded in traceDrilldownSource) so the
 // findings fan-out can drive the SAME buildAnalysisInput path as `analyze
 // queries`. They are only exercised when -fanout findings is requested.
-func (f *fakeTraceSource) FetchOpenTelemetrySpansWithOpts(_ context.Context, _ int, _ time.Duration, _ int, _ clickhouse.FetchOpts) ([]model.OpenTelemetrySpan, error) {
-	return f.analysisSpans, f.analysisSpansErr
+func (f *fakeTraceSource) FetchOpenTelemetrySpansWithOpts(_ context.Context, _ int, _ time.Duration, limit int, opts clickhouse.FetchOpts) ([]model.OpenTelemetrySpan, error) {
+	return sampleSpans(f.analysisSpans, limit, opts), f.analysisSpansErr
 }
 
 func (f *fakeTraceSource) FetchQueryFamilyDimensionCounts(_ context.Context, _ clickhouse.QueryFamilyDimensionCountOptions) ([]clickhouse.QueryFamilyDimensionCount, error) {
@@ -306,6 +345,72 @@ func TestAnalyzeTrace_SourceOtherWithoutIdentityExits2(t *testing.T) {
 	}
 	if !strings.Contains(errOut.String(), "--source other requires an identity flag") {
 		t.Errorf("stderr missing required-identity message:\n%s", errOut.String())
+	}
+}
+
+// TestAnalyzeTrace_InvalidIdentityExits2 pins the documented usage exit for a
+// malformed identity. Release testing found --normalized-query-hash abc
+// exiting 1 after connecting, and --trace-id not-a-uuid exiting 0 with a
+// report that resolved nothing. Both are rejected before the config loads,
+// so the missing --config path here is never read.
+func TestAnalyzeTrace_InvalidIdentityExits2(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.yaml")
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--normalized-query-hash", "abc"}, `invalid --normalized-query-hash "abc"`},
+		{[]string{"--normalized-query-hash", "-1"}, `invalid --normalized-query-hash "-1"`},
+		// Zero is rejected like the all-zero trace ID below.
+		{[]string{"--normalized-query-hash", "0"}, `invalid --normalized-query-hash "0": want a nonzero`},
+		{[]string{"--normalized-query-hash", "18446744073709551616"}, `invalid --normalized-query-hash "18446744073709551616"`},
+		{[]string{"--trace-id", "not-a-uuid"}, `invalid --trace-id "not-a-uuid"`},
+		{[]string{"--trace-id", "0123456789abcdef0123456789abcde"}, `invalid --trace-id`},
+		{[]string{"--trace-id", "00000000000000000000000000000000"}, `invalid --trace-id`},
+		{[]string{"--source", "other", "--trace-id", "xyz"}, `invalid --trace-id "xyz"`},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			code := runAnalyzeTrace(append(tc.args, "--config", missing), &out, &errOut)
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2; stderr:\n%s", code, errOut.String())
+			}
+			if !strings.Contains(errOut.String(), tc.want) {
+				t.Errorf("stderr = %q, want it to contain %q", errOut.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateTraceIdentity_AcceptsValidForms(t *testing.T) {
+	for _, tc := range []struct{ traceID, hash string }{
+		{"", ""},
+		{"0123456789abcdef0123456789abcdef", ""},
+		{"01234567-89ab-cdef-0123-456789abcdef", ""},
+		{"01234567-89AB-CDEF-0123-456789ABCDEF", ""},
+		{"", "1"},
+		{"", "18446744073709551615"},
+	} {
+		if err := validateTraceIdentity(tc.traceID, tc.hash); err != nil {
+			t.Errorf("validateTraceIdentity(%q, %q) = %v, want nil", tc.traceID, tc.hash, err)
+		}
+	}
+}
+
+func TestAnalyzeTraceWizard_RepromptsOnInvalidIdentity(t *testing.T) {
+	src := &fakeTraceSource{normalized: true}
+	// other -> trace-id -> malformed value (re-asked) -> stdin closes.
+	in := strings.NewReader("other\ntrace-id\nnot-a-uuid\n")
+	var out, errOut bytes.Buffer
+	code := runAnalyzeTraceWizard(in, &out, &errOut, src, testTraceConfig(), "", wizardBaseOptions(), "json", "")
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1 after stdin closed; stderr:\n%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), `invalid --trace-id "not-a-uuid"`) {
+		t.Errorf("stderr missing invalid trace ID message:\n%s", errOut.String())
+	}
+	if strings.Count(out.String(), "Identity kind") != 2 {
+		t.Errorf("want the identity kind asked again after the invalid value:\n%s", out.String())
 	}
 }
 
@@ -522,8 +627,60 @@ func TestAnalyzeTrace_RedactDimensionsOmitsRawValues(t *testing.T) {
 	if strings.Contains(output, "secret_etl_user") || strings.Contains(output, "secret_client") {
 		t.Errorf("redacted report leaked raw dimension values:\n%s", output)
 	}
-	if !strings.Contains(output, "redacted_user") {
-		t.Errorf("redacted report should use stable placeholders:\n%s", output)
+	if !strings.Contains(output, `"user": "user_1"`) || !strings.Contains(output, `"client_name": "client_name_1"`) {
+		t.Errorf("redacted report should use numbered labels like analyze queries:\n%s", output)
+	}
+}
+
+// TestAnalyzeTrace_RedactionLabelsAreReportWide pins that one raw value keeps
+// one label across the trace report and the analysis it embeds: a value the
+// candidate labeled first keeps its label in the family breakdowns, and new
+// values continue the numbering in the breakdowns' sorted order.
+func TestAnalyzeTrace_RedactionLabelsAreReportWide(t *testing.T) {
+	labels := newDimensionLabeler()
+	ql := model.QueryLog{QueryID: "q-1", User: "alice", ClientName: "cli"}
+	var candidate analysis.QueryCandidate
+	applyQueryLogToCandidate(&candidate, ql, labels)
+	summary := summarizeQueryLog(ql, labels)
+	if candidate.User != "user_1" || summary.User != "user_1" {
+		t.Fatalf("candidate user %q, query-log user %q; want user_1 in both", candidate.User, summary.User)
+	}
+
+	byFamily := map[string]analysis.FamilyDimensionBreakdown{
+		"f1": {Values: map[string][]analysis.DimensionHit{
+			"user": {{Value: "bob", ExecutionCount: 9}, {Value: "alice", ExecutionCount: 3}, {Value: "carol", ExecutionCount: 1}},
+		}},
+	}
+	redactDimensionBreakdowns(byFamily, labels)
+	got := map[string]bool{}
+	for _, hit := range byFamily["f1"].Values["user"] {
+		got[hit.Value] = true
+	}
+	for _, want := range []string{"user_1", "user_2", "user_3"} {
+		if !got[want] {
+			t.Errorf("breakdown labels %v, want %s", got, want)
+		}
+	}
+	if labels.label("user", "alice") != "user_1" || labels.label("user", "bob") != "user_2" || labels.label("user", "carol") != "user_3" {
+		t.Errorf("alice keeps user_1 and new values continue in sorted order; got alice=%s bob=%s carol=%s",
+			labels.label("user", "alice"), labels.label("user", "bob"), labels.label("user", "carol"))
+	}
+}
+
+func TestDimensionLabeler_EmptyAndNil(t *testing.T) {
+	var raw *dimensionLabeler
+	if got := raw.label("user", "alice"); got != "alice" {
+		t.Errorf("nil labeler returned %q, want the raw value", got)
+	}
+	labels := newDimensionLabeler()
+	if got := labels.label("client_hostname", ""); got != "" {
+		t.Errorf("empty value labeled %q, want empty", got)
+	}
+	if a, b := labels.label("user", "x"), labels.label("user", "y"); a != "user_1" || b != "user_2" {
+		t.Errorf("labels %q, %q; want user_1, user_2", a, b)
+	}
+	if got := labels.label("user", "x"); got != "user_1" {
+		t.Errorf("repeat label %q, want user_1", got)
 	}
 }
 
@@ -605,9 +762,156 @@ func TestAnalyzeTrace_TableOutputIsCompact(t *testing.T) {
 	}
 }
 
+// TestAnalyzeTrace_QueryIDLookupStartsAtTheWindow pins the bridge's span-log
+// bound: the query-id lookup reads from the start of the report window, not
+// from the whole days the partition filter rounds the lookback up to.
+func TestAnalyzeTrace_QueryIDLookupStartsAtTheWindow(t *testing.T) {
+	fixedEnd := time.Date(2026, 6, 15, 13, 30, 0, 0, time.UTC)
+	prevNow := traceNowFunc
+	traceNowFunc = func() time.Time { return fixedEnd }
+	defer func() { traceNowFunc = prevNow }()
+
+	src := &fakeTraceSource{}
+	opts := defaultTraceOptions()
+	opts.QueryID = "q-123"
+	opts.Lookback = 90 * time.Minute
+	if _, err := buildTraceDrilldownReport(context.Background(), src, testTraceConfig(), "", opts); err != nil {
+		t.Fatalf("buildTraceDrilldownReport: %v", err)
+	}
+	if want := fixedEnd.Add(-opts.Lookback); !src.traceIDSince.Equal(want) {
+		t.Errorf("query-id lookup since = %s, want the window start %s", src.traceIDSince, want)
+	}
+}
+
+// TestAnalyzeTrace_ReadsStartAtTheServersWindowWhenThisClockIsAhead pins the
+// floor against clock skew: the span log and query_log carry the server's
+// clock, so a host clock ahead of it moves the reads back to the server's own
+// window start. A host clock behind it keeps the host's earlier start.
+func TestAnalyzeTrace_ReadsStartAtTheServersWindowWhenThisClockIsAhead(t *testing.T) {
+	fixedEnd := time.Date(2026, 6, 15, 13, 30, 0, 0, time.UTC)
+	prevNow := traceNowFunc
+	traceNowFunc = func() time.Time { return fixedEnd }
+	defer func() { traceNowFunc = prevNow }()
+
+	for _, tt := range []struct {
+		name   string
+		server time.Time
+		want   time.Time
+	}{
+		{"server behind", fixedEnd.Add(-5 * time.Minute), fixedEnd.Add(-5*time.Minute - time.Hour)},
+		{"server ahead", fixedEnd.Add(5 * time.Minute), fixedEnd.Add(-time.Hour)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src := &fakeTraceSource{serverNow: tt.server}
+			opts := defaultTraceOptions()
+			opts.QueryID = "q-123"
+			opts.Lookback = time.Hour
+			if _, err := buildTraceDrilldownReport(context.Background(), src, testTraceConfig(), "", opts); err != nil {
+				t.Fatalf("buildTraceDrilldownReport: %v", err)
+			}
+			if !src.traceIDSince.Equal(tt.want) {
+				t.Errorf("query-id lookup since = %s, want %s", src.traceIDSince, tt.want)
+			}
+			if want := uint64(tt.want.UnixMicro()); src.queryLogStartUs != want {
+				t.Errorf("query_log lookup start = %d, want %d", src.queryLogStartUs, want)
+			}
+		})
+	}
+}
+
+// TestAnalyzeTrace_SpanFetchStartsAtTheQuery pins the span fetch's span-log
+// bound on the query-id path: it reads from the matched query's own start,
+// which the bridge reports, even when that is before the report window.
+func TestAnalyzeTrace_SpanFetchStartsAtTheQuery(t *testing.T) {
+	fixedEnd := time.Date(2026, 6, 15, 13, 30, 0, 0, time.UTC)
+	prevNow := traceNowFunc
+	traceNowFunc = func() time.Time { return fixedEnd }
+	defer func() { traceNowFunc = prevNow }()
+
+	traceID := uuid.New()
+	queryStart := fixedEnd.Add(-3 * time.Hour)
+	src := &fakeTraceSource{traceIDs: []string{traceID.String()}, traceIDStart: queryStart}
+	opts := defaultTraceOptions()
+	opts.QueryID = "q-123"
+	if _, err := buildTraceDrilldownReport(context.Background(), src, testTraceConfig(), "", opts); err != nil {
+		t.Fatalf("buildTraceDrilldownReport: %v", err)
+	}
+	if !src.spanSince.Equal(queryStart) {
+		t.Errorf("span fetch since = %s, want the query's start %s", src.spanSince, queryStart)
+	}
+}
+
+// TestAnalyzeTrace_WaitedSpanFetchStartsAtTheQuery covers -wait: the start
+// comes from the poll that found the trace.
+func TestAnalyzeTrace_WaitedSpanFetchStartsAtTheQuery(t *testing.T) {
+	prev := traceWaitPollInterval
+	traceWaitPollInterval = time.Millisecond
+	defer func() { traceWaitPollInterval = prev }()
+
+	traceID := uuid.New()
+	queryStart := time.Date(2026, 6, 15, 13, 0, 0, 0, time.UTC)
+	src := &fakeTraceSource{traceIDsByCall: [][]string{nil, {traceID.String()}}, traceIDStart: queryStart}
+	opts := defaultTraceOptions()
+	opts.QueryID = "q-123"
+	opts.Wait = time.Second
+	ids, start, err := resolveTraceIDsWithWait(context.Background(), src, opts, 1, queryStart.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("resolveTraceIDsWithWait: %v", err)
+	}
+	if len(ids) != 1 || !start.Equal(queryStart) {
+		t.Errorf("ids, start = %v, %s; want [%s], %s", ids, start, traceID, queryStart)
+	}
+}
+
+// TestAnalyzeTrace_NamedTraceSpanFetchStartsAtTheWindow pins the bound of a
+// bare -trace-id, which has only the report window to go by.
+func TestAnalyzeTrace_NamedTraceSpanFetchStartsAtTheWindow(t *testing.T) {
+	fixedEnd := time.Date(2026, 6, 15, 13, 30, 0, 0, time.UTC)
+	prevNow := traceNowFunc
+	traceNowFunc = func() time.Time { return fixedEnd }
+	defer func() { traceNowFunc = prevNow }()
+
+	src := &fakeTraceSource{}
+	opts := defaultTraceOptions()
+	opts.TraceID = uuid.New().String()
+	opts.Lookback = 90 * time.Minute
+	if _, err := buildTraceDrilldownReport(context.Background(), src, testTraceConfig(), "", opts); err != nil {
+		t.Fatalf("buildTraceDrilldownReport: %v", err)
+	}
+	if want := fixedEnd.Add(-opts.Lookback); !src.spanSince.Equal(want) {
+		t.Errorf("span fetch since = %s, want the window start %s", src.spanSince, want)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Lookback -> day rounding (shared rule reuse)
 // ---------------------------------------------------------------------------
+
+// TestAnalyzeTrace_QueryLogLookupStartsAtWindow pins the event_time floor of
+// the selected query's query_log lookup: the query finished inside the
+// requested window, so the reader is handed the window start, not the
+// day-rounded partition floor.
+func TestAnalyzeTrace_QueryLogLookupStartsAtWindow(t *testing.T) {
+	traceID := uuid.New()
+	src := &fakeTraceSource{
+		traceIDs: []string{traceID.String()},
+		spans:    []model.OpenTelemetrySpan{makeSpan(traceID, 1, 0, "Query", 1_000_000, 2_000_000)},
+		queryLog: map[string]model.QueryLog{},
+	}
+	fixedEnd := time.Date(2026, 6, 15, 1, 0, 0, 0, time.UTC)
+	prevNow := traceNowFunc
+	traceNowFunc = func() time.Time { return fixedEnd }
+	defer func() { traceNowFunc = prevNow }()
+
+	opts := defaultTraceOptions()
+	opts.Lookback = 90 * time.Minute
+	if _, err := buildTraceDrilldownReport(context.Background(), src, testTraceConfig(), "", opts); err != nil {
+		t.Fatalf("buildTraceDrilldownReport: %v", err)
+	}
+	if want := uint64(fixedEnd.Add(-90 * time.Minute).UnixMicro()); src.queryLogStartUs != want {
+		t.Errorf("query_log lookup start = %d, want the window start %d", src.queryLogStartUs, want)
+	}
+}
 
 func TestAnalyzeTrace_LookbackDayRoundingReusesSharedRule(t *testing.T) {
 	tests := []struct {
@@ -1288,6 +1592,21 @@ func TestBuildTraceDrilldownReport_JSONGolden(t *testing.T) {
 				FamilyID:            "fam-1",
 				RepresentativeQuery: "SELECT ? FROM events",
 				MemberHashesSorted:  []uint64{555, 777},
+				Stats: model.QueryFamilyStats{
+					ExecutionCount:  40,
+					SuccessfulCount: 38,
+					FailedCount:     2,
+					FailureRate:     0.05,
+					P95DurationMs:   4100,
+					P99DurationMs:   4800,
+					MaxMemoryUsage:  1048576,
+					P95ReadRows:     250000,
+					P95ReadBytes:    8000000,
+					FirstSeen:       time.Date(2026, 6, 15, 0, 5, 0, 0, time.UTC),
+					LastSeen:        time.Date(2026, 6, 15, 0, 55, 0, 0, time.UTC),
+					TopUsers:        []string{"etl_user"},
+					TopTables:       []string{"events"},
+				},
 			},
 		},
 	}
@@ -1389,7 +1708,20 @@ func TestBuildTraceDrilldownReport_JSONGolden(t *testing.T) {
     "member_hashes": [
       "555",
       "777"
-    ]
+    ],
+    "stats": {
+      "execution_count": 40,
+      "successful_count": 38,
+      "failed_count": 2,
+      "failure_rate": 0.05,
+      "p95_duration_ms": 4100,
+      "p99_duration_ms": 4800,
+      "max_memory_usage": 1048576,
+      "p95_read_rows": 250000,
+      "p95_read_bytes": 8000000,
+      "first_seen": "2026-06-15T00:05:00Z",
+      "last_seen": "2026-06-15T00:55:00Z"
+    }
   }
 }`
 	if string(got) != want {
@@ -1783,6 +2115,48 @@ func findingsTraceOptions() analyzeTraceOptions {
 	opts.QueryID = "q-sel"
 	opts.Fanout = fanoutSet{Trace: true, Findings: true}
 	return opts
+}
+
+// TestAnalyzeTrace_RedactedFindingsShareTheCandidateLabels runs the whole
+// report: the selected query's user sorts last among the window's users, so a
+// findings fan-out with its own labeler would call it user_3. Sharing the
+// report's labeler keeps the candidate's user_1 in the finding.
+func TestAnalyzeTrace_RedactedFindingsShareTheCandidateLabels(t *testing.T) {
+	const selHash = 777
+	src, _ := findingsTraceSource(t, selHash)
+	src.queryLog["q-sel"] = model.QueryLog{QueryID: "q-sel", User: "zz_etl", NormalizedQueryHash: selHash, NormalizedQuery: "SELECT ? FROM events"}
+	src.dimensionCounts = []clickhouse.QueryFamilyDimensionCount{
+		skewDimCount(selHash, "zz_etl"),
+		skewDimCount(111, "aa_user"),
+		skewDimCount(222, "bb_user"),
+	}
+	opts := findingsTraceOptions()
+	opts.RedactDimensions = true
+
+	var out, errOut bytes.Buffer
+	if code := analyzeTraceWithSource(src, testTraceConfig(), "", opts, "json", "", &out, &errOut); code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, errOut.String())
+	}
+	var report analysis.TraceDrilldownReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
+	}
+	if report.SelectedCandidate == nil || report.SelectedCandidate.User != "user_1" {
+		t.Fatalf("selected candidate %+v, want user user_1", report.SelectedCandidate)
+	}
+	if len(report.Findings) == 0 {
+		t.Fatalf("expected a skew finding for the selected family; warnings: %v", report.Warnings)
+	}
+	findings, err := json.Marshal(report.Findings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(findings), "user_1") || strings.Contains(string(findings), "user_3") {
+		t.Errorf("findings should name the candidate's user_1, not a fresh label:\n%s", findings)
+	}
+	if strings.Contains(out.String(), "zz_etl") {
+		t.Errorf("redacted report leaked a raw user:\n%s", out.String())
+	}
 }
 
 func TestAnalyzeTrace_FindingsFilteredToSelectedFamily(t *testing.T) {
@@ -2201,4 +2575,199 @@ func containsSubstring(haystack []string, needle string) bool {
 		}
 	}
 	return false
+}
+
+// A drilldown names its query or trace directly, so the report must still
+// omit what the filters exclude: the trace's spans by the per-trace decision
+// and whitelist_operations, and the query_log row by the row filters.
+func TestBuildTraceDrilldownReport_HonorsFilters(t *testing.T) {
+	traceID := uuid.MustParse("11111111-2222-3333-4444-555555555555")
+	root := makeSpan(traceID, 100, 0, "query", 1_000_000, 5_000_000)
+	root.Attributes = map[string]string{"clickhouse.query_id": "q-123", "db.statement": "SELECT * FROM patients"}
+	child := makeSpan(traceID, 200, 100, "ReadData", 2_000_000, 3_000_000)
+	newSource := func() *fakeTraceSource {
+		return &fakeTraceSource{
+			traceIDs: []string{traceID.String()},
+			spans:    []model.OpenTelemetrySpan{root, child},
+			queryLog: map[string]model.QueryLog{
+				"q-123": {
+					QueryID: "q-123", QueryKind: "QueryFinish", Query: "SELECT * FROM patients",
+					User: "etl_user", InitialUser: "etl_user",
+					ClientAddress: "10.0.0.5", InitialAddress: "::ffff:10.0.0.5",
+					QueryDurationMs: 4200,
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name      string
+		filters   config.FiltersConfig
+		lookupErr error
+		spans     int  // spans in the reported trace; 0 means no trace
+		queryLog  bool // whether the query_log section is reported
+		warning   string
+	}{
+		{"no filters", config.FiltersConfig{}, nil, 2, true, ""},
+		{"admitting filters", config.FiltersConfig{
+			WhitelistUsers: []string{"etl_user"}, WhitelistIPs: []string{"10.0.0.0/8"}, BlacklistQueries: []string{"orders"},
+		}, nil, 2, true, ""},
+		{"blacklist_users", config.FiltersConfig{BlacklistUsers: []string{"etl_user"}}, nil, 0, false, "the configured filters exclude"},
+		{"whitelist_users", config.FiltersConfig{WhitelistUsers: []string{"web"}}, nil, 0, false, "the configured filters exclude"},
+		{"blacklist_queries", config.FiltersConfig{BlacklistQueries: []string{"patients"}}, nil, 0, false, "the configured filters exclude"},
+		{"whitelist_ips", config.FiltersConfig{WhitelistIPs: []string{"192.0.2.0/24"}}, nil, 0, false, "the configured filters exclude"},
+		{"whitelist_operations", config.FiltersConfig{WhitelistOperations: []string{"query"}}, nil, 1, true, ""},
+		{"lookup error fails closed", config.FiltersConfig{BlacklistQueries: []string{"orders"}}, errors.New("boom"), 0, true, "could not resolve"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := newSource()
+			src.traceQueriesErr = tt.lookupErr
+			cfg := testTraceConfig()
+			cfg.Filters.WhitelistUsers = tt.filters.WhitelistUsers
+			cfg.Filters.BlacklistUsers = tt.filters.BlacklistUsers
+			cfg.Filters.BlacklistQueries = tt.filters.BlacklistQueries
+			cfg.Filters.WhitelistIPs = tt.filters.WhitelistIPs
+			cfg.Filters.WhitelistOperations = tt.filters.WhitelistOperations
+
+			report, err := buildTraceDrilldownReport(context.Background(), src, cfg, "", defaultTraceOptions())
+			if err != nil {
+				t.Fatalf("buildTraceDrilldownReport: %v", err)
+			}
+			gotSpans := 0
+			if report.Trace != nil {
+				gotSpans = report.Trace.SpanCount
+			}
+			if gotSpans != tt.spans {
+				t.Errorf("trace spans = %d, want %d", gotSpans, tt.spans)
+			}
+			if (report.QueryLog != nil) != tt.queryLog {
+				t.Errorf("query_log reported = %v, want %v", report.QueryLog != nil, tt.queryLog)
+			}
+			if !tt.queryLog && report.SelectedCandidate != nil && report.SelectedCandidate.User != "" {
+				t.Errorf("an excluded query_log row leaked into the candidate: user %q", report.SelectedCandidate.User)
+			}
+			if tt.warning != "" && !strings.Contains(strings.Join(report.Warnings, "\n"), tt.warning) {
+				t.Errorf("warnings %q do not mention %q", report.Warnings, tt.warning)
+			}
+		})
+	}
+}
+
+func TestRenderTraceTable_FamilyStats(t *testing.T) {
+	report := analysis.TraceDrilldownReport{
+		SchemaVersion: analysis.TraceDrilldownSchemaVersion,
+		Family: &analysis.FamilySummary{
+			FamilyID: "fam-1",
+			Stats: &analysis.FamilyStatsSummary{
+				ExecutionCount: 40, FailedCount: 2, FailureRate: 0.05,
+				P95DurationMs: 4100, P99DurationMs: 4800,
+				MaxMemoryUsage: 1048576, P95ReadRows: 250000, P95ReadBytes: 8000000,
+			},
+		},
+	}
+	out, err := renderTraceDrilldownReport(report, "table")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"executions: 40  failed: 2 (5.0%)  p95_ms: 4100  p99_ms: 4800",
+		"max_memory: 1048576  p95_read_rows: 250000  p95_read_bytes: 8000000",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("table output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+// TestAnalyzeTrace_RedactedCandidateListNumbersInListOrder pins redaction on
+// the multi-candidate list: values are numbered in list order, a repeat keeps
+// its label, and no raw value appears.
+func TestAnalyzeTrace_RedactedCandidateListNumbersInListOrder(t *testing.T) {
+	src := &fakeTraceSource{
+		normalized: true,
+		candidates: []model.QueryLog{
+			{QueryID: "q-a", NormalizedQuery: "SELECT ? FROM events a", User: "alice_secret", ClientName: "cli_secret", ClientAddress: "10.9.9.9"},
+			{QueryID: "q-b", NormalizedQuery: "SELECT ? FROM events b", User: "bob_secret", ClientName: "cli_secret"},
+			{QueryID: "q-c", NormalizedQuery: "SELECT ? FROM events c", User: "alice_secret"},
+		},
+	}
+	opts := recentSearchOptions("events")
+	opts.RedactDimensions = true
+
+	var out, errOut bytes.Buffer
+	if code := analyzeTraceWithSource(src, testTraceConfig(), "", opts, "json", "", &out, &errOut); code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, errOut.String())
+	}
+	var list traceCandidateList
+	if err := json.Unmarshal(out.Bytes(), &list); err != nil {
+		t.Fatalf("want a candidate list: %v\n%s", err, out.String())
+	}
+	var users []string
+	for _, c := range list.Candidates {
+		users = append(users, c.User)
+	}
+	if want := []string{"user_1", "user_2", "user_1"}; strings.Join(users, ",") != strings.Join(want, ",") {
+		t.Errorf("candidate users = %v, want %v", users, want)
+	}
+	if list.Candidates[0].ClientName != "client_name_1" || list.Candidates[1].ClientName != "client_name_1" || list.Candidates[0].ClientAddress != "client_address_1" {
+		t.Errorf("client labels = %+v", list.Candidates)
+	}
+	for _, raw := range []string{"alice_secret", "bob_secret", "cli_secret", "10.9.9.9"} {
+		if strings.Contains(out.String(), raw) {
+			t.Errorf("redacted candidate list leaked %q:\n%s", raw, out.String())
+		}
+	}
+}
+
+// TestAnalyzeTrace_RedactedCurrentCandidate pins redaction on a running query
+// drilled from system.processes, which has no query-log row yet.
+func TestAnalyzeTrace_RedactedCurrentCandidate(t *testing.T) {
+	traceID := uuid.New()
+	src := &fakeTraceSource{
+		normalized: true,
+		currentCandidates: []model.QueryLog{
+			{QueryID: "run-1", ElapsedMs: 4200, User: "etl_secret", ClientHostname: "host_secret", NormalizedQuery: "SELECT ? FROM events"},
+		},
+		traceIDs: []string{traceID.String()},
+		spans:    []model.OpenTelemetrySpan{makeSpan(traceID, 1, 0, "Query", 1_000_000, 2_000_000)},
+		queryLog: map[string]model.QueryLog{},
+	}
+	opts := currentSearchOptions("events")
+	opts.RedactDimensions = true
+
+	var out, errOut bytes.Buffer
+	if code := analyzeTraceWithSource(src, testTraceConfig(), "", opts, "json", "", &out, &errOut); code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr:\n%s", code, errOut.String())
+	}
+	var report analysis.TraceDrilldownReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
+	}
+	if c := report.SelectedCandidate; c == nil || c.User != "user_1" || c.ClientHostname != "client_hostname_1" {
+		t.Fatalf("selected candidate = %+v, want user_1 and client_hostname_1", report.SelectedCandidate)
+	}
+	for _, raw := range []string{"etl_secret", "host_secret"} {
+		if strings.Contains(out.String(), raw) {
+			t.Errorf("redacted current drill leaked %q:\n%s", raw, out.String())
+		}
+	}
+}
+
+// TestRedactDimensionBreakdowns_NilLabelerStillRedacts pins that the function
+// redacts even when no labeler is passed, since a nil labeler leaves values raw.
+func TestRedactDimensionBreakdowns_NilLabelerStillRedacts(t *testing.T) {
+	byFamily := map[string]analysis.FamilyDimensionBreakdown{
+		"f1": {Values: map[string][]analysis.DimensionHit{
+			"user": {{Value: "bob_secret", ExecutionCount: 9}, {Value: "alice_secret", ExecutionCount: 3}},
+		}},
+	}
+	redactDimensionBreakdowns(byFamily, nil)
+	got := map[string]bool{}
+	for _, hit := range byFamily["f1"].Values["user"] {
+		got[hit.Value] = true
+	}
+	if !got["user_1"] || !got["user_2"] || got["bob_secret"] || got["alice_secret"] {
+		t.Errorf("labels = %v, want user_1 and user_2 and no raw values", got)
+	}
 }
