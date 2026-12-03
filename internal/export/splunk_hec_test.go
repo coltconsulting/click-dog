@@ -96,10 +96,10 @@ func TestSplunkHEC_ExportSpans_LiveSourceAttribute(t *testing.T) {
 		{
 			name: "supplied source is authoritative",
 			attributes: map[string]string{
-				liveSpanSourceKey: "test-span",
+				liveSpanSourceKey: "test-export",
 				"custom":          "preserved",
 			},
-			wantSource: "test-span",
+			wantSource: "test-export",
 		},
 		{
 			name:       "absent source defaults to span log",
@@ -230,6 +230,71 @@ func TestSplunkHEC_ExportSpans_LiveDBStatementTruncation(t *testing.T) {
 				t.Fatalf("input %s mutated to %q, want %q", liveSpanQueryKey, got, tt.query)
 			}
 		})
+	}
+}
+
+func TestSplunkHEC_ExportSpans_StringSliceAttributes(t *testing.T) {
+	var receivedBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf, _ := io.ReadAll(r.Body)
+		receivedBody = string(buf)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	exp, err := NewSplunkHECExporter(config.SplunkHECConfig{
+		Endpoint: server.URL,
+		Token:    "test",
+	})
+	if err != nil {
+		t.Fatalf("NewSplunkHECExporter returned err: %v", err)
+	}
+
+	span := model.OpenTelemetrySpan{
+		SpanID:      42,
+		TraceID:     testTraceID,
+		StartTimeUs: 1_000_000,
+		Attributes: map[string]string{
+			"custom":           "preserved",
+			"query_log.tables": "replaced by the array",
+		},
+		StringSliceAttributes: map[string][]string{
+			"query_log.databases": {"default", "analytics"},
+			"query_log.tables":    {"default.events", "analytics.users"},
+		},
+	}
+	if _, err := exp.ExportSpans(context.Background(), []model.OpenTelemetrySpan{span}); err != nil {
+		t.Fatalf("ExportSpans returned err: %v", err)
+	}
+
+	var event struct {
+		Event struct {
+			Attributes map[string]interface{} `json:"attributes"`
+		} `json:"event"`
+	}
+	if err := json.Unmarshal([]byte(receivedBody), &event); err != nil {
+		t.Fatalf("failed to parse HEC event: %v", err)
+	}
+
+	attributes := event.Event.Attributes
+	if got := attributes["custom"]; got != "preserved" {
+		t.Errorf("custom = %v, want preserved", got)
+	}
+	for key, want := range span.StringSliceAttributes {
+		got, ok := attributes[key].([]interface{})
+		if !ok {
+			t.Errorf("%s is %T, want a JSON array", key, attributes[key])
+			continue
+		}
+		if len(got) != len(want) {
+			t.Errorf("%s = %v, want %v", key, got, want)
+			continue
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("%s[%d] = %v, want %q", key, i, got[i], want[i])
+			}
+		}
 	}
 }
 
@@ -561,5 +626,110 @@ func TestSplunkHEC_NewExporter_Validation(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "token") {
 		t.Errorf("expected token required error, got: %v", err)
+	}
+}
+
+// TestSplunkHEC_ExportSpans_SplitsLargeCycles pins that a cycle larger than
+// hecMaxBodyBytes goes out in several requests, none over the bound, with every
+// span sent once.
+func TestSplunkHEC_ExportSpans_SplitsLargeCycles(t *testing.T) {
+	var bodies []int
+	var events int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, len(buf))
+		events += strings.Count(string(buf), `"sourcetype"`)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"text":"Success","code":0}`))
+	}))
+	defer server.Close()
+
+	exp, err := NewSplunkHECExporter(config.SplunkHECConfig{Endpoint: server.URL, Token: "t", Index: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement := strings.Repeat("x", 2000)
+	spans := make([]model.OpenTelemetrySpan, 2000)
+	for i := range spans {
+		spans[i] = model.OpenTelemetrySpan{
+			SpanID: uint64(i + 1), TraceID: testTraceID, OperationName: "query",
+			StartTimeUs: 1000000, FinishTimeUs: 2000000,
+			Attributes: map[string]string{"db.statement": statement},
+		}
+	}
+	result, err := exp.ExportSpans(context.Background(), spans)
+	if err != nil {
+		t.Fatalf("ExportSpans: %v", err)
+	}
+	if len(bodies) < 2 {
+		t.Fatalf("a %d-span cycle went out in %d request(s), want several", len(spans), len(bodies))
+	}
+	for i, n := range bodies {
+		if n > hecMaxBodyBytes {
+			t.Errorf("request %d is %d bytes, over the %d bound", i, n, hecMaxBodyBytes)
+		}
+	}
+	if events != len(spans) || len(result.Accepted) != len(spans) {
+		t.Errorf("sent %d events, accepted %d, want %d of each", events, len(result.Accepted), len(spans))
+	}
+}
+
+// TestSplunkHEC_ExportSpans_SplitFailureFailsTheCall pins that a request that
+// fails partway through a split cycle fails the whole call, with nothing
+// reported accepted, so the cycle retries every span.
+func TestSplunkHEC_ExportSpans_SplitFailureFailsTheCall(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		requests++
+		if requests == 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"text":"Success","code":0}`))
+	}))
+	defer server.Close()
+	exp, err := NewSplunkHECExporter(config.SplunkHECConfig{Endpoint: server.URL, Token: "t", Index: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statement := strings.Repeat("x", 2000)
+	spans := make([]model.OpenTelemetrySpan, 2000)
+	for i := range spans {
+		spans[i] = model.OpenTelemetrySpan{SpanID: uint64(i + 1), TraceID: testTraceID, OperationName: "query",
+			StartTimeUs: 1000000, FinishTimeUs: 2000000, Attributes: map[string]string{"db.statement": statement}}
+	}
+	result, err := exp.ExportSpans(context.Background(), spans)
+	if err == nil || len(result.Accepted) != 0 {
+		t.Errorf("err = %v, accepted %d; want an error and nothing accepted", err, len(result.Accepted))
+	}
+}
+
+// TestSplunkHEC_ExportSpans_OversizedEventGoesAlone pins that one event larger
+// than the bound is still sent, in a request of its own.
+func TestSplunkHEC_ExportSpans_OversizedEventGoesAlone(t *testing.T) {
+	var bodies []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(buf))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"text":"Success","code":0}`))
+	}))
+	defer server.Close()
+	exp, err := NewSplunkHECExporter(config.SplunkHECConfig{Endpoint: server.URL, Token: "t", Index: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	small := model.OpenTelemetrySpan{SpanID: 1, TraceID: testTraceID, OperationName: "query", StartTimeUs: 1000000, FinishTimeUs: 2000000}
+	big := small
+	big.SpanID = 2
+	// db.statement is truncated to max_query_length; another attribute is not.
+	big.Attributes = map[string]string{"log_comment.note": strings.Repeat("y", hecMaxBodyBytes+1000)}
+	if _, err := exp.ExportSpans(context.Background(), []model.OpenTelemetrySpan{small, big, small}); err != nil {
+		t.Fatalf("ExportSpans: %v", err)
+	}
+	if len(bodies) != 3 || strings.Count(bodies[1], `"sourcetype"`) != 1 || len(bodies[1]) <= hecMaxBodyBytes {
+		t.Errorf("want three requests with the oversized event alone in the second; got %d requests", len(bodies))
 	}
 }

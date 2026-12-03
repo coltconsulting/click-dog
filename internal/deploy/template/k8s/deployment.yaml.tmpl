@@ -11,7 +11,7 @@ spec:
   # --cluster, it runs in cluster mode: cluster() reads one replica per shard,
   # so a replicated cluster gets partial coverage. Without --cluster it reads
   # only the pod the Service routes to. Keep replicas at 1 — multiple instances
-  # double-export unless you also enable HA leader election. Do NOT scale this
+  # double-export without HA leader election. Do NOT scale this
   # one-per-node; for full coverage, run a sidecar inside every ClickHouse pod
   # instead.
   replicas: 1
@@ -24,7 +24,8 @@ spec:
       # Brief gap during rollouts — fine for a span exporter (spans persist in
       # ClickHouse's log; click-dog resumes via lookback_s). For zero-downtime
       # set maxUnavailable: 0 + maxSurge: 1, but note two instances then briefly
-      # overlap and double-export (the collector dedups by span_id).
+      # overlap and can double-export. Stable trace/span identity makes repeats
+      # identifiable, but downstream duplicate handling is backend-specific.
       maxUnavailable: 1
   template:
     metadata:
@@ -40,8 +41,6 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
-        # Kept explicit for older images, which have no passwd entry for
-        # 65532: without this they start click-dog in group 0 (root).
         runAsGroup: 65532
         # Group-owns the mounted volumes so the 0440 client key below is
         # readable by click-dog and no one else.
@@ -61,6 +60,11 @@ spec:
             - "-config"
             - "/etc/click-dog/click-dog.yaml"
           env:
+            # Keeps the Go heap under the memory limit with headroom, so a
+            # full cycle of max_spans_per_cycle spans triggers GC instead of
+            # an OOM kill.
+            - name: GOMEMLIMIT
+              value: "200MiB"
             - name: CLICKHOUSE_USERNAME
               valueFrom:
                 secretKeyRef:
@@ -74,10 +78,10 @@ spec:
           resources:
             requests:
               cpu: 50m
-              memory: 64Mi
+              memory: 128Mi
             limits:
               cpu: 200m
-              memory: 128Mi
+              memory: 256Mi
           ports:
             - name: metrics
               containerPort: 9090

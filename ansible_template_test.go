@@ -150,7 +150,6 @@ func TestAnsibleTemplate_MatchesProductionProfile(t *testing.T) {
 	got.ClickHouse.Password = want.ClickHouse.Password
 	got.ClickHouse.PasswordFile = want.ClickHouse.PasswordFile
 	got.EnvWarnings, want.EnvWarnings = nil, nil
-	got.DeprecationWarnings, want.DeprecationWarnings = nil, nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Ansible template and production profile diverge:\nansible:    %+v\nproduction: %+v", got, want)
 	}
@@ -301,6 +300,14 @@ func TestAnsiblePlaybook_OTLPTransportDecidedOnHost(t *testing.T) {
 			t.Errorf("deploy/ansible/playbook.yaml lacks %q", required)
 		}
 	}
+	// The check the TLS note names runs as the service user by full path, as
+	// install.sh's note does: sudo's secure_path on RHEL and its rebuilds
+	// leaves out the install directory. The note is a folded scalar, so
+	// compare with whitespace collapsed.
+	check := "`sudo -u {{ click_dog_user }} {{ click_dog_install_dir }}/click-dog check --config {{ click_dog_config_dir }}/click-dog.yaml`"
+	if !strings.Contains(strings.Join(strings.Fields(playbook), " "), check) {
+		t.Errorf("deploy/ansible/playbook.yaml's TLS note lacks %q", check)
+	}
 	if strings.Contains(playbook, "otel_secure | default(false)") {
 		t.Error("otel_secure must be optional, not default(false)")
 	}
@@ -322,5 +329,25 @@ func TestAnsiblePlaybook_OTLPTransportDecidedOnHost(t *testing.T) {
 	// The transport is settled before the configuration is written.
 	if strings.Index(playbook, "Settle the OTLP transport") > strings.Index(playbook, "Deploy click-dog configuration") {
 		t.Error("the OTLP transport must be settled before the configuration task")
+	}
+}
+
+// TestAnsiblePlaybooks_UsageKeepsPasswordOffTheCommandLine pins the usage
+// comments at the top of each playbook to the Vault file docs/ansible.md
+// uses. --extra-vars "clickhouse_password=..." puts the password in shell
+// history and the process list.
+func TestAnsiblePlaybooks_UsageKeepsPasswordOffTheCommandLine(t *testing.T) {
+	for _, name := range []string{"playbook.yaml", "playbook-canary.yaml"} {
+		raw, err := os.ReadFile(filepath.Join("deploy", "ansible", name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		text := string(raw)
+		if strings.Contains(text, "clickhouse_password=") {
+			t.Errorf("%s: a usage comment passes clickhouse_password= on the command line; take it from a Vault file", name)
+		}
+		if !strings.Contains(text, "--extra-vars @secrets.yaml --ask-vault-pass") {
+			t.Errorf("%s: the usage comment should read the password from a Vault file", name)
+		}
 	}
 }

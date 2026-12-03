@@ -90,11 +90,20 @@ func TestIntegration_LeaderElection_TwoNodes(t *testing.T) {
 
 	elections := []*leader.LeaderElection{le1, le2}
 	leaderIdx := waitForExactlyOneLeader(t, 15*time.Second, elections)
+	followerIdx := 1 - leaderIdx
+
+	// The pipeline resets its read position when the follower count moves,
+	// so the leader must count none and the follower some.
+	if got := elections[leaderIdx].FollowerChecks(); got != 0 {
+		t.Errorf("the leader counted %d follower checks, want 0", got)
+	}
+	if !pollUntil(5*time.Second, func() bool { return elections[followerIdx].FollowerChecks() > 0 }) {
+		t.Errorf("the follower counted no follower checks")
+	}
 
 	if err := elections[leaderIdx].Resign(); err != nil {
 		t.Fatalf("leader resign failed: %v", err)
 	}
-	followerIdx := 1 - leaderIdx
 	if !pollUntil(20*time.Second, elections[followerIdx].IsLeader) {
 		t.Fatalf("node %d did not promote after node %d resigned", followerIdx, leaderIdx)
 	}

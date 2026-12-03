@@ -83,3 +83,10 @@ func TestNewLeaderGate(t *testing.T) {
 		})
 	}
 }
+
+func TestFollowerChecks_OnlyForAGatedElection(t *testing.T) {
+	gate := func() bool { return true }
+	if followerChecks(nil, nil) != nil || followerChecks(gate, nil) != nil {
+		t.Error("followerChecks without a gate or an election should be nil")
+	}
+}

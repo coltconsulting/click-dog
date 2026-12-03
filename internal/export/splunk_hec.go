@@ -101,7 +101,15 @@ func NewSplunkHECExporter(cfg config.SplunkHECConfig) (*SplunkHECExporter, error
 	}, nil
 }
 
-// ExportSpans converts spans to HEC events and POSTs them.
+// hecMaxBodyBytes bounds one HEC request body. Splunk accepts far more, but
+// proxies in front of it commonly cap request bodies near 1 MiB, and a cycle of
+// monitor.max_spans_per_cycle spans can run to megabytes. A single event larger
+// than this is still sent, alone.
+const hecMaxBodyBytes = 1 << 20
+
+// ExportSpans converts spans to HEC events and POSTs them in requests of at
+// most hecMaxBodyBytes. A failed request fails the whole call, so the cycle
+// retries every span, as a multi-chunk OTLP export does.
 func (s *SplunkHECExporter) ExportSpans(ctx context.Context, spans []model.OpenTelemetrySpan) (model.ExportResult, error) {
 	if len(spans) == 0 {
 		return model.ExportResult{}, nil
@@ -124,7 +132,7 @@ func (s *SplunkHECExporter) ExportSpans(ctx context.Context, spans []model.OpenT
 			"start_time_us":    span.StartTimeUs,
 			"finish_time_us":   span.FinishTimeUs,
 			"duration_ms":      durationMs,
-			"attributes":       liveSpanAttributesForHEC(span.Attributes, s.maxQueryLength),
+			"attributes":       liveSpanAttributesForHEC(span, s.maxQueryLength),
 		}
 
 		ev := hecEvent{
@@ -140,6 +148,14 @@ func (s *SplunkHECExporter) ExportSpans(ctx context.Context, spans []model.OpenT
 		if err != nil {
 			clicklog.Error("Splunk HEC: failed to marshal span %s/%d: %v", span.TraceID, span.SpanID, err)
 			continue
+		}
+		if buf.Len() > 0 && buf.Len()+len(data) > hecMaxBodyBytes {
+			if err := s.post(ctx, buf.Bytes()); err != nil {
+				return failedResult("splunk_hec", len(spans), err), err
+			}
+			// A fresh buffer, not Reset: the transport may still read the
+			// last request's body after a server answers early.
+			buf = bytes.Buffer{}
 		}
 		buf.Write(data)
 		exportedKeys = append(exportedKeys, model.KeyOf(span))

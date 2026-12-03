@@ -12,12 +12,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 const deployUninstallUsage = `click-dog deploy uninstall — remove a standard systemd installation
 
 Usage:
-  sudo click-dog deploy uninstall [--yes]
+  sudo /usr/local/bin/click-dog deploy uninstall [--yes]
 
 The command stops and disables click-dog, then removes its systemd unit,
 installed binary and rollback binary, configuration, credentials, log
@@ -25,6 +27,9 @@ directory, and runtime user/group. Docker and Kubernetes deployments must be
 removed with their orchestrator. ClickHouse users and configuration are not
 changed. A runtime user or group is removed only when the installer recorded
 that it created the same numeric identity.
+
+Without --yes the command asks for confirmation. Any answer but y or yes, or a
+closed stdin, removes nothing and exits 1.
 
 Flags:
 `
@@ -37,6 +42,8 @@ type deployUninstallPaths struct {
 	stateDir  string
 	progress  string
 	runtimeID string
+	// clickHouseUsersDir is only read, to name a users.d file the guide wrote.
+	clickHouseUsersDir string
 }
 
 var standardDeployUninstallPaths = deployUninstallPaths{
@@ -47,10 +54,13 @@ var standardDeployUninstallPaths = deployUninstallPaths{
 	stateDir:  "/var/lib/click-dog-installer",
 	progress:  "/var/lib/click-dog-uninstall-in-progress",
 	runtimeID: "click-dog",
+
+	clickHouseUsersDir: "/etc/clickhouse-server/users.d",
 }
 
 type deployUninstallDeps struct {
 	euid        func() int
+	executable  func() (string, error)
 	in          io.Reader
 	lstat       func(string) (os.FileInfo, error)
 	readFile    func(string) ([]byte, error)
@@ -66,6 +76,7 @@ type deployUninstallDeps struct {
 func defaultDeployUninstallDeps() deployUninstallDeps {
 	return deployUninstallDeps{
 		euid:        os.Geteuid,
+		executable:  os.Executable,
 		in:          os.Stdin,
 		lstat:       os.Lstat,
 		readFile:    os.ReadFile,
@@ -87,6 +98,46 @@ func defaultDeployUninstallDeps() deployUninstallDeps {
 			return fmt.Errorf("%w: %s", err, message)
 		},
 	}
+}
+
+// deployUninstallSelf returns the full path of the running binary, or fallback
+// when that is unknown. The root hint names the full path: sudo's secure_path
+// on RHEL and its rebuilds leaves out /usr/local/bin, so a bare `click-dog` is
+// not found there.
+func deployUninstallSelf(executable func() (string, error), fallback string) string {
+	if path, err := executable(); err == nil && path != "" {
+		return path
+	}
+	return fallback
+}
+
+// readDeployUninstallClickHouseUser returns the user the config about to be removed
+// names, or "" when the config is unreadable or does not hold a plain name.
+func readDeployUninstallClickHouseUser(readFile func(string) ([]byte, error), configDir string) string {
+	data, err := readFile(filepath.Join(configDir, "click-dog.yaml"))
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		ClickHouse struct {
+			Username string `yaml:"username"`
+		} `yaml:"clickhouse"`
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil || !deployUsernameRE.MatchString(cfg.ClickHouse.Username) {
+		return ""
+	}
+	return cfg.ClickHouse.Username
+}
+
+// printDeployUninstallClickHouseNote says how to remove the user click-dog used. It
+// claims nothing about what ClickHouse holds, which this command cannot see.
+func printDeployUninstallClickHouseNote(out io.Writer, name, usersDir string) {
+	_, _ = fmt.Fprintln(out, "ClickHouse is unchanged.")
+	if name == "" || name == "default" {
+		return
+	}
+	overlay := filepath.Join(usersDir, "click-dog-"+name+".xml")
+	_, _ = fmt.Fprintf(out, "  If user %s is no longer needed: delete %s if it exists, wait 10 seconds for ClickHouse to reload users.d, then run: DROP USER IF EXISTS `%s`;\n", name, overlay, name)
 }
 
 func deployUninstallPathExists(lstat func(string) (os.FileInfo, error), path string) (bool, error) {
@@ -169,13 +220,21 @@ func runDeployUninstallWith(
 		}
 		return 2
 	}
-	if fs.NArg() != 0 {
-		_, _ = fmt.Fprintf(errOut, "click-dog deploy uninstall: unexpected argument %q\n\n", fs.Arg(0))
+	if err := rejectLeftoverArgs("click-dog deploy uninstall", fs, args); err != nil {
+		_, _ = fmt.Fprintf(errOut, "%v\n\n", err)
 		fs.Usage()
 		return 2
 	}
+	// The root and retry hints repeat --yes when this run used it. Without it
+	// a script that ran with --yes and no TTY, then runs the printed command,
+	// gets the confirmation prompt, reads EOF, and aborts.
+	command := "deploy uninstall"
+	if *yes {
+		command += " --yes"
+	}
 	if deps.euid() != 0 {
-		_, _ = fmt.Fprintln(errOut, "Error: uninstall requires root; run 'sudo click-dog deploy uninstall'.")
+		_, _ = fmt.Fprintf(errOut, "Error: uninstall requires root; run 'sudo %s %s'.\n",
+			deployUninstallSelf(deps.executable, paths.binary), command)
 		return 1
 	}
 	unitExists, err := deployUninstallPathExists(deps.lstat, paths.unit)
@@ -227,20 +286,25 @@ func runDeployUninstallWith(
 	_, _ = fmt.Fprintf(out, "  Binary:  %s (and .prev)\n", paths.binary)
 	_, _ = fmt.Fprintf(out, "  Config:  %s (including credentials)\n", paths.configDir)
 	_, _ = fmt.Fprintf(out, "  Logs:    %s\n", paths.logDir)
+	_, _ = fmt.Fprintf(out, "  State:   %s (the installer's records)\n", paths.stateDir)
 	_, _ = fmt.Fprintf(out, "  User:    %s (only if recorded as installer-created)\n", paths.runtimeID)
-	_, _ = fmt.Fprintln(out, "  ClickHouse: unchanged (monitoring user and span-log config remain)")
+	_, _ = fmt.Fprintln(out, "  ClickHouse: unchanged (the Config line above holds its monitoring user's password)")
 	if progressExists || recoveryExists {
 		_, _ = fmt.Fprintln(out, "  Mode:    resume an earlier incomplete uninstall")
 	}
 
 	if !*yes {
+		// Anything but y or yes aborts: a declined, empty, over-long, or
+		// unreadable answer, or stdin closed without one. The installation is
+		// still present, so the abort exits 1 and a script that runs
+		// `click-dog deploy uninstall && ...` without --yes stops here.
 		_, _ = fmt.Fprint(out, "Continue? [y/N] ")
-		answer, readErr := bufio.NewReader(deps.in).ReadString('\n')
+		answer, readErr := readPromptLine(bufio.NewReader(deps.in))
 		answer = strings.TrimSpace(answer)
 		if readErr != nil && !errors.Is(readErr, io.EOF) ||
 			!strings.EqualFold(answer, "y") && !strings.EqualFold(answer, "yes") {
-			_, _ = fmt.Fprintln(out, "Aborted.")
-			return 0
+			_, _ = fmt.Fprintln(out, "Aborted; nothing was removed.")
+			return 1
 		}
 	}
 
@@ -310,6 +374,7 @@ func runDeployUninstallWith(
 		}
 	}
 
+	chUser := readDeployUninstallClickHouseUser(deps.readFile, paths.configDir)
 	removeFile(paths.binary + ".prev")
 	removeTree(paths.configDir)
 	removeTree(paths.logDir)
@@ -414,6 +479,9 @@ func runDeployUninstallWith(
 	}
 
 	if len(failures) != 0 {
+		// The config, which names the monitoring user, is removed first, so
+		// a rerun cannot say what is left in ClickHouse: say it now.
+		printDeployUninstallClickHouseNote(out, chUser, paths.clickHouseUsersDir)
 		_, _ = fmt.Fprintln(errOut, "Uninstall finished with errors:")
 		for _, failure := range identityFailures {
 			_, _ = fmt.Fprintf(errOut, "  - %s\n", failure)
@@ -422,15 +490,18 @@ func runDeployUninstallWith(
 			_, _ = fmt.Fprintf(errOut, "  - %s\n", failure)
 		}
 		if retryExists, _ := deployUninstallPathExists(deps.lstat, paths.binary); retryExists {
-			_, _ = fmt.Fprintln(errOut, "Retry with: sudo click-dog deploy uninstall")
+			_, _ = fmt.Fprintf(errOut, "Retry with: sudo %s %s\n", paths.binary, command)
 		} else if recoveryExists, _ := deployUninstallPathExists(deps.lstat, recovery); recoveryExists {
-			_, _ = fmt.Fprintf(errOut, "Retry with: sudo %s deploy uninstall\n", recovery)
+			_, _ = fmt.Fprintf(errOut, "Retry with: sudo %s %s\n", recovery, command)
 		} else {
 			_, _ = fmt.Fprintln(errOut, "Retry by rerunning this command from the binary used for this attempt.")
 		}
 		return 1
 	}
 	if len(identityFailures) != 0 {
+		// The files are gone, so this is the last run that knows the
+		// monitoring user's name: say what is left in ClickHouse here too.
+		printDeployUninstallClickHouseNote(out, chUser, paths.clickHouseUsersDir)
 		_, _ = fmt.Fprintln(errOut, "Click-Dog files were removed, but runtime identity cleanup failed:")
 		for _, failure := range identityFailures {
 			_, _ = fmt.Fprintf(errOut, "  - %s\n", failure)
@@ -438,10 +509,18 @@ func runDeployUninstallWith(
 		_, _ = fmt.Fprintln(errOut, "The preserved runtime identity must be removed manually after resolving the reported cause.")
 		if manualUserRemoval || manualGroupRemoval {
 			_, _ = fmt.Fprintln(errOut, "After confirming no other workload uses the identity, run:")
-			if manualUserRemoval {
+			// One line: pasted as two on a shell without bracketed paste,
+			// sudo asking for a password would take the second line as its
+			// answer. userdel removes the user's private group too where
+			// USERGROUPS_ENAB is set, so groupdel runs only if the group is
+			// left. ; runs it even when userdel fails, as two lines would,
+			// and the line has no if, so fish and tcsh run it too.
+			switch {
+			case manualUserRemoval && manualGroupRemoval:
+				_, _ = fmt.Fprintf(errOut, "  sudo userdel %[1]s; getent group %[1]s >/dev/null && sudo groupdel %[1]s\n", paths.runtimeID)
+			case manualUserRemoval:
 				_, _ = fmt.Fprintf(errOut, "  sudo userdel %s\n", paths.runtimeID)
-			}
-			if manualGroupRemoval {
+			default:
 				_, _ = fmt.Fprintf(errOut, "  sudo groupdel %s\n", paths.runtimeID)
 			}
 		}
@@ -450,5 +529,6 @@ func runDeployUninstallWith(
 	}
 
 	_, _ = fmt.Fprintln(out, "Click-Dog uninstalled.")
+	printDeployUninstallClickHouseNote(out, chUser, paths.clickHouseUsersDir)
 	return 0
 }
