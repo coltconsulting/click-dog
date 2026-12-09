@@ -172,6 +172,7 @@ func TestMetrics_Handler(t *testing.T) {
 		"click_dog_export_attempts_total",
 		"click_dog_export_accepted_total",
 		"click_dog_export_errors_total",
+		"click_dog_export_repaired_strings_total",
 		"click_dog_cycle_results_total",
 		"click_dog_leader",
 		"click_dog_last_cycle_duration_seconds",
@@ -230,10 +231,11 @@ func TestMetrics_RegisterObservers_ReadsState(t *testing.T) {
 	m.RecordCycle(9, 3, 1, 250, nil)
 	m.RecordSkippedCycle(12)
 	m.RecordExportResult(model.ExportResult{Sinks: []model.ExportSinkStatus{{
-		Name:     "otel",
-		Sent:     9,
-		Accepted: 7,
-		Error:    errors.New("partial"),
+		Name:            "otel",
+		Sent:            9,
+		Accepted:        7,
+		RepairedStrings: 2,
+		Error:           errors.New("partial"),
 	}}})
 	m.SetCircuitBreakerState("half_open")
 	m.SetBackoffInterval(45 * time.Second)
@@ -280,6 +282,9 @@ func TestMetrics_RegisterObservers_ReadsState(t *testing.T) {
 	}
 	if got := intDataPointValue(t, metricsByName, MetricExportErrors, map[string]string{"sink": "otel_0"}); got != 1 {
 		t.Fatalf("export_errors{sink=otel_0} = %d, want 1", got)
+	}
+	if got := intDataPointValue(t, metricsByName, MetricExportRepairedStrings, map[string]string{"sink": "otel_0"}); got != 2 {
+		t.Fatalf("export_repaired_strings{sink=otel_0} = %d, want 2", got)
 	}
 	if got := intDataPointValue(t, metricsByName, MetricCycleResults, map[string]string{"result": "success"}); got != 1 {
 		t.Fatalf("cycle_results{success} = %d, want 1", got)
@@ -381,12 +386,12 @@ func TestMetrics_RecordExportResult(t *testing.T) {
 	boom := errors.New("boom")
 
 	m.RecordExportResult(model.ExportResult{Sinks: []model.ExportSinkStatus{
-		{Name: "otel", Sent: 3, Accepted: 3},
+		{Name: "otel", Sent: 3, Accepted: 3, RepairedStrings: 2},
 		{Name: "splunk_hec", Sent: 3, Accepted: 1, Error: boom},
 		{Name: "quote\"slash\\", Sent: 1, Accepted: 1},
 	}})
 	m.RecordExportResult(model.ExportResult{Sinks: []model.ExportSinkStatus{
-		{Name: "otel", Sent: 2, Accepted: 2},
+		{Name: "otel", Sent: 2, Accepted: 2, RepairedStrings: 1},
 		{Name: "", Sent: 1, Accepted: 0, Error: boom},
 	}})
 
@@ -399,6 +404,8 @@ func TestMetrics_RecordExportResult(t *testing.T) {
 		`click_dog_export_attempts_total{sink="otel"} 5`,
 		`click_dog_export_accepted_total{sink="otel"} 5`,
 		`click_dog_export_errors_total{sink="otel"} 0`,
+		`click_dog_export_repaired_strings_total{sink="otel"} 3`,
+		`click_dog_export_repaired_strings_total{sink="splunk_hec"} 0`,
 		`click_dog_export_attempts_total{sink="splunk_hec"} 3`,
 		`click_dog_export_accepted_total{sink="splunk_hec"} 1`,
 		`click_dog_export_errors_total{sink="splunk_hec"} 1`,
@@ -486,32 +493,6 @@ func TestMetrics_LastCycleGaugesFollowLatest(t *testing.T) {
 	}
 	if snap.LastCycle.Err == "" {
 		t.Error("error cycle should populate LastCycle.Err")
-	}
-}
-
-func TestMetrics_HealthEndpoint(t *testing.T) {
-	m := NewMetrics()
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/metrics", m.Handler())
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
-	})
-
-	req := httptest.NewRequest("GET", "/health", nil)
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-
-	resp := w.Result()
-	body, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("health status = %d, want 200", resp.StatusCode)
-	}
-	if string(body) != `{"status":"ok"}` {
-		t.Errorf("health body = %q, want ok", string(body))
 	}
 }
 

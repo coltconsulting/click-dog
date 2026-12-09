@@ -130,7 +130,7 @@ func selectTraceSubject(ctx context.Context, src traceDrilldownSource, opts anal
 	case 0:
 		// No candidate found: still a successful run that produces a report
 		// (empty trace) so the operator sees the window and a warning.
-		note := "no candidates matched the search; widen --lookback or adjust --match"
+		note := "no candidates matched the search; widen --lookback or adjust --match (only client queries are searched, not a distributed query's secondary queries)"
 		return traceSubjectSelection{list: &traceCandidateList{
 			SchemaVersion: analysis.TraceDrilldownSchemaVersion,
 			Window:        window,
@@ -163,8 +163,9 @@ func selectTraceSubject(ctx context.Context, src traceDrilldownSource, opts anal
 			Candidates:    make([]analysis.QueryCandidate, 0, len(candidates)),
 			Warnings:      warnings,
 		}
+		labels := dimensionLabelerFor(opts.RedactDimensions)
 		for i := range candidates {
-			list.Candidates = append(list.Candidates, candidateForSource(candidates[i], opts.Source, opts.RedactDimensions))
+			list.Candidates = append(list.Candidates, candidateForSource(candidates[i], opts.Source, labels))
 		}
 		return traceSubjectSelection{list: list}, nil
 	}
@@ -280,19 +281,19 @@ func searchRecentCandidates(ctx context.Context, src traceDrilldownSource, opts 
 // choosing the mapping that matches the source: `current` rows come from
 // system.processes (elapsed runtime, no finished stats or hash), everything
 // else comes from query_log.
-func candidateForSource(ql model.QueryLog, source string, redact bool) analysis.QueryCandidate {
+func candidateForSource(ql model.QueryLog, source string, labels *dimensionLabeler) analysis.QueryCandidate {
 	if source == "current" {
-		return candidateFromCurrentQuery(ql, redact)
+		return candidateFromCurrentQuery(ql, labels)
 	}
-	return candidateFromQueryLog(ql, source, redact)
+	return candidateFromQueryLog(ql, source, labels)
 }
 
 // candidateFromQueryLog builds the bounded QueryCandidate shown in the
 // candidate list. It carries identity, timing, and bounded normalized preview
 // only — never raw query text — and honors dimension redaction.
-func candidateFromQueryLog(ql model.QueryLog, source string, redact bool) analysis.QueryCandidate {
+func candidateFromQueryLog(ql model.QueryLog, source string, labels *dimensionLabeler) analysis.QueryCandidate {
 	c := analysis.QueryCandidate{Source: source, QueryID: ql.QueryID}
-	applyQueryLogToCandidate(&c, ql, redact)
+	applyQueryLogToCandidate(&c, ql, labels)
 	return c
 }
 
@@ -302,23 +303,16 @@ func candidateFromQueryLog(ql model.QueryLog, source string, redact bool) analys
 // carried: query_id, elapsed runtime, bounded normalized preview (when
 // supported), and the dimension values (redaction honored). Raw query text is
 // never carried.
-func candidateFromCurrentQuery(ql model.QueryLog, redact bool) analysis.QueryCandidate {
+func candidateFromCurrentQuery(ql model.QueryLog, labels *dimensionLabeler) analysis.QueryCandidate {
 	c := analysis.QueryCandidate{
 		Source:          "current",
 		QueryID:         ql.QueryID,
 		ElapsedMs:       ql.ElapsedMs,
 		NormalizedQuery: boundedPreview(ql.NormalizedQuery, traceNormalizedQueryPreviewLength),
 	}
-	if redact {
-		c.User = redactValue(ql.User, "user")
-		c.ClientName = redactValue(ql.ClientName, "client_name")
-		c.ClientHostname = redactValue(ql.ClientHostname, "client_hostname")
-		c.ClientAddress = redactValue(ql.ClientAddress, "client_address")
-	} else {
-		c.User = ql.User
-		c.ClientName = ql.ClientName
-		c.ClientHostname = ql.ClientHostname
-		c.ClientAddress = ql.ClientAddress
-	}
+	c.User = labels.label("user", ql.User)
+	c.ClientName = labels.label("client_name", ql.ClientName)
+	c.ClientHostname = labels.label("client_hostname", ql.ClientHostname)
+	c.ClientAddress = labels.label("client_address", ql.ClientAddress)
 	return c
 }

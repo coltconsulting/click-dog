@@ -17,7 +17,8 @@ clickhouse:
   max_memory_usage: 52428800  # 50MB per query (half the default)
 
 # filters.query_text_mode controls whether raw SQL crosses the export boundary.
-# Use normalized_only or none for privacy-sensitive production environments.
+# The default, normalized_only, keeps SQL literals out of exports; set raw
+# only if the backend may store them.
 # See https://click-dog.com/filtering/#query-text-export-modes.
 exporters:
   otel:
@@ -30,7 +31,7 @@ monitor:
   min_trace_duration_ms: 5000   # 5s — only the slowest traces
   check_interval_s: 60          # twice the default polling cadence
   lookback_buffer_s: 30
-  max_spans_per_cycle: 100      # one tenth the default
+  max_spans_per_cycle: 500      # one tenth the default
   batch_size: 50
   batch_delay_ms: 100
   dedup_cache_size: 5000
@@ -80,5 +81,7 @@ filters:
     - "WriteBufferFromS3"
     - "ConcurrentJoin"
     - "QueryPipelineEx"
+    - "ThreadPoolRead"
+    - "Formatter"
 
 log_level: warn

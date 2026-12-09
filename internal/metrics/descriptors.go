@@ -40,6 +40,7 @@ const (
 	MetricExportAttempts               = "export_attempts"
 	MetricExportAccepted               = "export_accepted"
 	MetricExportErrors                 = "export_errors"
+	MetricExportRepairedStrings        = "export_repaired_strings"
 	MetricCycleResults                 = "cycle_results"
 	MetricCircuitBreakerState          = "circuit_breaker_state"
 	MetricLeader                       = "leader"
@@ -70,17 +71,18 @@ var metricDescriptors = []MetricDescriptor{
 	{Key: MetricExportAttempts, Kind: MetricKindCounter, ValueType: MetricValueTypeInt64, Labels: []string{"sink"}, Help: "Total export items submitted by sink, including retries."},
 	{Key: MetricExportAccepted, Kind: MetricKindCounter, ValueType: MetricValueTypeInt64, Labels: []string{"sink"}, Help: "Total export items accepted by sink."},
 	{Key: MetricExportErrors, Kind: MetricKindCounter, ValueType: MetricValueTypeInt64, Labels: []string{"sink"}, Help: "Total export attempts that returned an error by sink."},
+	{Key: MetricExportRepairedStrings, Kind: MetricKindCounter, ValueType: MetricValueTypeInt64, Labels: []string{"sink"}, Help: "Total span string values with invalid UTF-8 that a sink repaired for export, by sink, including retries. Resource attributes are repaired but not counted. Only the OTLP exporter reports repairs."},
 	{Key: MetricCycleResults, Kind: MetricKindCounter, ValueType: MetricValueTypeInt64, Labels: []string{"result"}, Help: "Total processing cycles by outcome (success, error, skipped)."},
 	{Key: MetricCircuitBreakerState, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Circuit breaker state (0=closed, 1=half_open, 2=open)."},
 	{Key: MetricLeader, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Whether this instance is the active exporter/leader (1) or a leader-gated standby (0)."},
 	{Key: MetricTopologyWarning, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Labels: []string{"reason"}, Help: "Topology self-audit warning (1=detected, 0=clean) by reason: sidecar_cluster_queries (per-node sidecars each going cluster-wide) | multi_instance_cluster_queries (separate readers not sharing an election)."},
 	{Key: MetricBackoffIntervalSeconds, Kind: MetricKindGauge, ValueType: MetricValueTypeFloat64, Unit: "s", Help: "Current polling interval in seconds."},
-	{Key: MetricLastSuccessTimestampSeconds, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Unit: "s", Help: "Unix timestamp of last successful cycle. The bare series is retained for compatibility; role labels identify active exporters vs leader-gated standbys."},
+	{Key: MetricLastSuccessTimestampSeconds, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Unit: "s", Labels: []string{"role"}, Help: "Unix timestamp of the last successful span-fetch cycle (a successful canary does not advance it); role is active for an exporting instance and standby for a leader-gated standby."},
 	{Key: MetricUptimeSeconds, Kind: MetricKindGauge, ValueType: MetricValueTypeFloat64, Unit: "s", Help: "Seconds since click-dog started."},
-	{Key: MetricLastCycleDurationSeconds, Kind: MetricKindGauge, ValueType: MetricValueTypeFloat64, Unit: "s", Help: "Duration of the most recent processing cycle in seconds."},
-	{Key: MetricLastCycleExportedSpans, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Spans exported in the most recent cycle."},
-	{Key: MetricLastCycleFilteredSpans, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Spans filtered in the most recent cycle."},
-	{Key: MetricLastCycleDuplicateSpans, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Duplicate spans skipped in the most recent cycle."},
+	{Key: MetricLastCycleDurationSeconds, Kind: MetricKindGauge, ValueType: MetricValueTypeFloat64, Unit: "s", Help: "Duration of the most recent recorded cycle in seconds (a successful canary is not recorded)."},
+	{Key: MetricLastCycleExportedSpans, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Spans exported in the most recent recorded cycle (a successful canary is not recorded)."},
+	{Key: MetricLastCycleFilteredSpans, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Spans filtered in the most recent recorded cycle (a successful canary is not recorded)."},
+	{Key: MetricLastCycleDuplicateSpans, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Duplicate spans skipped in the most recent recorded cycle (a successful canary is not recorded)."},
 	{Key: MetricSpanLogLastPollTimestamp, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Unit: "s", Help: "Unix timestamp of the last span-log fetch that completed without error (zero rows still counts)."},
 	{Key: MetricSpanLogNewestRowAgeSeconds, Kind: MetricKindGauge, ValueType: MetricValueTypeFloat64, Unit: "s", Help: "Age in seconds of the newest span-log row observed in the most recent non-empty fetch. 0 is ambiguous (no observation yet OR age rounded below 1s); alert on > threshold."},
 	{Key: MetricSpanLogRowsLastCycle, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Raw row count returned by the last span-log fetch, before filter/dedup."},
@@ -90,7 +92,7 @@ var metricDescriptors = []MetricDescriptor{
 	{Key: MetricQueryLogEnrichmentMatchRatio, Kind: MetricKindGauge, ValueType: MetricValueTypeFloat64, Help: "Last cycle's match ratio (matched query_ids / requested query_ids); 0 before first successful enrichment."},
 	{Key: MetricSpansWithQueryIDRatio, Kind: MetricKindGauge, ValueType: MetricValueTypeFloat64, Help: "Last cycle's ratio of fetched spans carrying clickhouse.query_id (0 before first observation)."},
 	{Key: MetricNormalizedQuerySupported, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Whether system.query_log.normalized_query_hash is available and in use (1=yes, 0=no). In cluster mode this requires all cluster replicas to support it. Set once at startup."},
-	{Key: MetricQueryOperationSupported, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Whether system.query_log.query_kind is available and query operation enrichment is in use (1=yes, 0=no). In cluster mode this requires all cluster replicas to support it. Set once at startup."},
+	{Key: MetricQueryOperationSupported, Kind: MetricKindGauge, ValueType: MetricValueTypeInt64, Help: "Whether system.query_log.query_kind is available and query operation enrichment is in use (1=yes, 0=no); at 0, analyze and backfill cannot tell async insert flushes apart and count them. In cluster mode this requires all cluster replicas to support it. Set once at startup."},
 }
 
 var descriptorByKey = func() map[string]MetricDescriptor {

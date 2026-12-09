@@ -19,6 +19,7 @@ import (
 	"github.com/coltconsulting/click-dog/internal/clickhouse"
 	"github.com/coltconsulting/click-dog/internal/config"
 	"github.com/coltconsulting/click-dog/internal/datadog"
+	"github.com/coltconsulting/click-dog/internal/filter"
 	"github.com/coltconsulting/click-dog/internal/model"
 	"github.com/coltconsulting/click-dog/internal/processor"
 	"github.com/coltconsulting/click-dog/internal/queryfamily"
@@ -88,6 +89,11 @@ type analyzeQueriesOptions struct {
 	SaveBaselinePath   string
 	FailOn             analysisFailOn
 	Notify             bool
+
+	// labels, when set, is the labeler of a larger report that embeds this
+	// analysis (the trace drilldown's findings), so a redacted value keeps
+	// one label across that report. When nil, redaction uses a fresh one.
+	labels *dimensionLabeler
 }
 
 func runAnalyzeQueries(args []string, out, errOut io.Writer) int {
@@ -101,7 +107,7 @@ func runAnalyzeQueries(args []string, out, errOut io.Writer) int {
 	redact := fs.Bool("redact-dimensions", false, "Redact user/client/host dimension values in reports")
 	minExecutions := fs.Uint64("min-executions", 3, "Minimum executions for exact query-family groups")
 	familyLimit := fs.Int("family-limit", 200, "Exact normalized groups fetched before rollup")
-	spanSampleLimit := fs.Int("span-sample-limit", 0, "Max spans sampled for attribution and coverage (0 = auto)")
+	spanSampleLimit := fs.Int("span-sample-limit", 0, "Max query spans sampled for attribution and coverage (0 = auto)")
 	previewLength := fs.Int("query-preview-length", 500, "Max normalized-query preview length")
 	baselinePath := fs.String("baseline", "", "Compare this window with an analysis.baseline.v1 artifact")
 	saveBaselinePath := fs.String("save-baseline", "", "Atomically save this window as an analysis.baseline.v1 artifact")
@@ -138,6 +144,10 @@ Flags:
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if err := rejectLeftoverArgs("click-dog analyze queries", fs, args); err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
 		return 2
 	}
 	if *format != "table" && *format != "json" {
@@ -223,7 +233,7 @@ func analyzeQueriesWithSourceAndDestinations(src queryAnalysisSource, cfg *confi
 		_, _ = fmt.Fprintf(errOut, "click-dog analyze queries: %v\n", err)
 		return 1
 	}
-	compatibility := buildBaselineCompatibility(cfg, opts, input.Coverage)
+	compatibility := buildBaselineCompatibility(cfg, opts, input.Coverage, src.QueryLogOperationSupported())
 	if opts.BaselinePath != "" {
 		baseline, err := analysis.LoadBaseline(opts.BaselinePath)
 		if err != nil {
@@ -250,7 +260,7 @@ func analyzeQueriesWithSourceAndDestinations(src queryAnalysisSource, cfg *confi
 		_, _ = fmt.Fprintf(errOut, "baseline %s saved to %s\n", baseline.BaselineID, opts.SaveBaselinePath)
 	}
 
-	warnings := append(append(append([]string{}, cfg.DeprecationWarnings...), cfg.EnvWarnings...), cfg.ValidationWarnings...)
+	warnings := append(append([]string{}, cfg.EnvWarnings...), cfg.ValidationWarnings...)
 	registry := analysis.NewRegistry()
 	if input.Comparison != nil {
 		registry = analysis.NewRegistryWithRegression()
@@ -263,7 +273,7 @@ func analyzeQueriesWithSourceAndDestinations(src queryAnalysisSource, cfg *confi
 		return 1
 	}
 
-	// Env/deprecation warnings print above human table output; JSON already
+	// Env and validation warnings print above human table output; JSON already
 	// carries them in report metadata. With --output, stdout stays quiet, so
 	// the warnings go to stderr instead.
 	if format == "table" && len(report.Warnings) > 0 {
@@ -442,10 +452,14 @@ func sameAnalysisArtifactPath(a, b string) bool {
 // the internal/analysis API.
 type queryAnalysisSource interface {
 	QueryLogNormalizedSupported() bool
+	// QueryLogOperationSupported reports whether query_kind exists on every
+	// server read, which lets the reads leave out async insert flushes.
+	QueryLogOperationSupported() bool
 	FetchQueryFamilyRollups(ctx context.Context, opts clickhouse.QueryFamilyRollupOptions) ([]model.QueryFamilyRollup, error)
 	FetchOpenTelemetrySpansWithOpts(ctx context.Context, minTraceDurationMs int, lookback time.Duration, limit int, opts clickhouse.FetchOpts) ([]model.OpenTelemetrySpan, error)
-	FetchQueryLogByQueryIDs(ctx context.Context, queryIDs []string, lookbackDays int) (map[string]model.QueryLog, error)
+	FetchQueryLogByQueryIDs(ctx context.Context, queryIDs []string, lookbackDays int, earliestStartUs uint64) (map[string]model.QueryLog, error)
 	FetchQueryFamilyDimensionCounts(ctx context.Context, opts clickhouse.QueryFamilyDimensionCountOptions) ([]clickhouse.QueryFamilyDimensionCount, error)
+	processor.TraceQueryReader
 }
 
 // buildAnalysisInput translates concrete reader calls into the pure
@@ -485,12 +499,24 @@ func buildAnalysisInput(ctx context.Context, src queryAnalysisSource, cfg *confi
 	lookbackDays := analysisQueryLogLookbackDays(opts.Lookback)
 	cov.QueryLogByIDLookbackDays = lookbackDays
 
+	// The sample holds only `query` spans. They alone carry
+	// clickhouse.query_id and log_comment, and with dozens of child spans per
+	// query a limit spent on every span would leave a few dozen queries from
+	// the newest traces: too few for the query-ID ratio's 50-span minimum or
+	// for attribution to reach older families in the window.
 	spans, err := src.FetchOpenTelemetrySpansWithOpts(ctx, cfg.Monitor.MinTraceDurationMs, opts.Lookback, spanLimit, clickhouse.FetchOpts{
 		MaxTraceDurationMs:  cfg.Monitor.MaxTraceDurationMs,
 		MinSpanDurationMs:   cfg.Monitor.MinSpanDurationMs,
 		MaxSpanDurationMs:   cfg.Monitor.MaxSpanDurationMs,
 		BlacklistOperations: cfg.Filters.BlacklistOperations,
+		QuerySpansOnly:      true,
 	})
+	if err == nil {
+		// The ClickHouse reader applies the query-log filters in SQL; the span
+		// sample needs the same per-trace decision scheduled export makes, so
+		// attribution never counts a span the filters would withhold.
+		spans, err = allowedAnalysisSpans(ctx, src, cfg, spans, lookbackDays)
+	}
 	if err != nil {
 		// The core family/resource report remains useful without span
 		// samples; record the gap and skip attribution.
@@ -529,11 +555,28 @@ func buildAnalysisInput(ctx context.Context, src queryAnalysisSource, cfg *confi
 	}
 
 	if opts.RedactDimensions {
-		redactDimensionBreakdowns(input.DimensionsByFamily)
+		labels := opts.labels
+		if labels == nil {
+			labels = newDimensionLabeler()
+		}
+		redactDimensionBreakdowns(input.DimensionsByFamily, labels)
 	}
 
 	input.Coverage = cov
 	return input, nil
+}
+
+// allowedAnalysisSpans keeps the sampled spans scheduled export would keep.
+func allowedAnalysisSpans(ctx context.Context, src queryAnalysisSource, cfg *config.Config, spans []model.OpenTelemetrySpan, lookbackDays int) ([]model.OpenTelemetrySpan, error) {
+	f, err := filter.NewQueryFilter(cfg.Filters)
+	if err != nil {
+		return nil, fmt.Errorf("filters: %w", err)
+	}
+	allowed, err := processor.AllowedSpans(ctx, src, spans, f, lookbackDays)
+	if err != nil {
+		return nil, fmt.Errorf("trace filters could not resolve the sample's queries: %w", err)
+	}
+	return allowed, nil
 }
 
 func buildAnalysisReportConfig(cfg *config.Config, resolvedPath string, opts analyzeQueriesOptions) analysis.ReportConfig {
@@ -556,7 +599,7 @@ func buildAnalysisReportConfig(cfg *config.Config, resolvedPath string, opts ana
 	}
 }
 
-func buildBaselineCompatibility(cfg *config.Config, opts analyzeQueriesOptions, coverage analysis.CoverageSummary) analysis.BaselineCompatibility {
+func buildBaselineCompatibility(cfg *config.Config, opts analyzeQueriesOptions, coverage analysis.CoverageSummary, flushesExcluded bool) analysis.BaselineCompatibility {
 	minExecutions := opts.MinExecutions
 	if minExecutions == 0 {
 		minExecutions = 1
@@ -572,7 +615,7 @@ func buildBaselineCompatibility(cfg *config.Config, opts analyzeQueriesOptions, 
 	return analysis.BaselineCompatibility{
 		FamilyAlgorithmVersion:    queryfamily.AlgorithmVersion,
 		SimilarityThreshold:       queryfamily.DefaultSimilarityThreshold,
-		FilterFingerprint:         analysisUserFilterFingerprint(cfg.Filters.WhitelistUsers, cfg.Filters.BlacklistUsers),
+		FilterFingerprint:         analysisFilterFingerprint(cfg.Filters, flushesExcluded),
 		MinExecutions:             minExecutions,
 		FamilyLimit:               familyLimit,
 		QueryPreviewLength:        previewLength,
@@ -581,13 +624,39 @@ func buildBaselineCompatibility(cfg *config.Config, opts analyzeQueriesOptions, 
 	}
 }
 
-func analysisUserFilterFingerprint(whitelist, blacklist []string) string {
-	whitelist = sortedUniqueAnalysisFilters(whitelist)
-	blacklist = sortedUniqueAnalysisFilters(blacklist)
+// analysisFilterFingerprint digests the rules that decide which queries an
+// analysis counts: both user lists, blacklist_queries, and whitelist_ips (as
+// normalized prefixes), that only client queries are read, and whether async
+// insert flushes were left out, which needs query_kind on every server. Each
+// list is a set, so order and duplicates do not change it, and no filter value
+// enters the artifact. A baseline saved under other rules, including before
+// the reads kept client queries only, compares as incompatible.
+func analysisFilterFingerprint(filters config.FiltersConfig, flushesExcluded bool) string {
+	clients := make([]string, 0, len(filters.WhitelistIPs))
+	for _, entry := range filters.WhitelistIPs {
+		if prefix, err := config.ClientPrefix(entry); err == nil {
+			clients = append(clients, prefix.String())
+		}
+	}
+	flushes := "counted"
+	if flushesExcluded {
+		flushes = "excluded"
+	}
 	canonical, _ := json.Marshal(struct {
-		Whitelist []string `json:"whitelist"`
-		Blacklist []string `json:"blacklist"`
-	}{Whitelist: whitelist, Blacklist: blacklist})
+		WhitelistUsers     []string `json:"whitelist_users"`
+		BlacklistUsers     []string `json:"blacklist_users"`
+		BlacklistQueries   []string `json:"blacklist_queries"`
+		WhitelistIPs       []string `json:"whitelist_ips"`
+		Rows               string   `json:"rows"`
+		AsyncInsertFlushes string   `json:"async_insert_flushes"`
+	}{
+		WhitelistUsers:     sortedUniqueAnalysisFilters(filters.WhitelistUsers),
+		BlacklistUsers:     sortedUniqueAnalysisFilters(filters.BlacklistUsers),
+		BlacklistQueries:   sortedUniqueAnalysisFilters(filters.BlacklistQueries),
+		WhitelistIPs:       sortedUniqueAnalysisFilters(clients),
+		Rows:               "client-queries",
+		AsyncInsertFlushes: flushes,
+	})
 	sum := sha256.Sum256(canonical)
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
@@ -619,8 +688,9 @@ func resolveAnalysisSpanSampleLimit(flagLimit, maxSpansPerCycle int) int {
 }
 
 // analysisQueryLogLookbackDays rounds the command lookback up to whole days,
-// floored at 1, for FetchQueryLogByQueryIDs partition pruning. This can
-// over-read query-log partitions for a one-hour report, but the query-id set
+// floored at 1, for FetchQueryLogByQueryIDs partition pruning. The day count
+// only selects partitions: the read itself starts shortly before the earliest
+// start of the sampled spans (or the drilldown window), and the query-id set
 // came from the bounded span sample, so the analysis window is unchanged.
 func analysisQueryLogLookbackDays(lookback time.Duration) int {
 	days := int(math.Ceil(lookback.Hours() / 24))
@@ -642,7 +712,7 @@ func buildAttributionCoverage(ctx context.Context, src queryAnalysisSource, span
 	if len(queryIDs) == 0 {
 		return nil, ""
 	}
-	queryLogMap, err := src.FetchQueryLogByQueryIDs(ctx, queryIDs, lookbackDays)
+	queryLogMap, err := src.FetchQueryLogByQueryIDs(ctx, queryIDs, lookbackDays, processor.EarliestQueryStartUs(spans))
 	if err != nil {
 		return nil, fmt.Sprintf("query_log enrichment unavailable, attribution analysis skipped: %v", err)
 	}
@@ -779,14 +849,59 @@ func sortDimensionHits(hits []analysis.DimensionHit) {
 	})
 }
 
+// dimensionLabeler maps raw user, client, and host values to report-local
+// labels such as user_1, numbered per dimension in the order values are first
+// labeled. One labeler serves a whole report, so a value carries the same
+// label in every section of it. A nil labeler leaves values raw.
+type dimensionLabeler struct {
+	labels map[string]map[string]string // dimension -> raw value -> label
+}
+
+func newDimensionLabeler() *dimensionLabeler {
+	return &dimensionLabeler{labels: make(map[string]map[string]string)}
+}
+
+// dimensionLabelerFor returns a fresh labeler when redaction is requested and
+// nil, which leaves values raw, when it is not.
+func dimensionLabelerFor(redact bool) *dimensionLabeler {
+	if !redact {
+		return nil
+	}
+	return newDimensionLabeler()
+}
+
+// label returns value's label in dimension, assigning the dimension's next
+// number on first use. An empty value has nothing to hide and stays empty; a
+// nil labeler returns value unchanged.
+func (l *dimensionLabeler) label(dimension, value string) string {
+	if l == nil || value == "" {
+		return value
+	}
+	byValue := l.labels[dimension]
+	if byValue == nil {
+		byValue = make(map[string]string)
+		l.labels[dimension] = byValue
+	}
+	if label, ok := byValue[value]; ok {
+		return label
+	}
+	label := fmt.Sprintf("%s_%d", dimension, len(byValue)+1)
+	byValue[value] = label
+	return label
+}
+
 // redactDimensionBreakdowns replaces raw user/client/host values with
-// report-local stable labels such as user_1, assigned per dimension in the
-// same sorted order the report would otherwise use (execution count
-// descending, value ascending, aggregated across families). Counts and
-// ratios remain; raw values are omitted.
-func redactDimensionBreakdowns(byFamily map[string]analysis.FamilyDimensionBreakdown) {
+// report-local stable labels such as user_1. Values the labeler has not seen
+// are numbered per dimension in the same sorted order the report would
+// otherwise use (execution count descending, value ascending, aggregated
+// across families). Counts and ratios remain; raw values are omitted.
+func redactDimensionBreakdowns(byFamily map[string]analysis.FamilyDimensionBreakdown, labels *dimensionLabeler) {
 	if len(byFamily) == 0 {
 		return
+	}
+	if labels == nil {
+		// A nil labeler leaves values raw; this function always redacts.
+		labels = newDimensionLabeler()
 	}
 
 	totals := make(map[string]map[string]uint64) // dimension -> raw value -> total executions
@@ -803,7 +918,6 @@ func redactDimensionBreakdowns(byFamily map[string]analysis.FamilyDimensionBreak
 		}
 	}
 
-	labels := make(map[string]map[string]string, len(totals))
 	for dim, byValue := range totals {
 		type valueCount struct {
 			value string
@@ -819,17 +933,15 @@ func redactDimensionBreakdowns(byFamily map[string]analysis.FamilyDimensionBreak
 			}
 			return ordered[i].value < ordered[j].value
 		})
-		dimLabels := make(map[string]string, len(ordered))
-		for i, vc := range ordered {
-			dimLabels[vc.value] = fmt.Sprintf("%s_%d", dim, i+1)
+		for _, vc := range ordered {
+			labels.label(dim, vc.value)
 		}
-		labels[dim] = dimLabels
 	}
 
 	for familyID, breakdown := range byFamily {
 		for dim, hits := range breakdown.Values {
 			for i := range hits {
-				hits[i].Value = labels[dim][hits[i].Value]
+				hits[i].Value = labels.label(dim, hits[i].Value)
 			}
 			// Relabeling can perturb the value tie-break, so restore the
 			// stored sort invariant.

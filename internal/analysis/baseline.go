@@ -40,7 +40,10 @@ const (
 
 // BaselineCompatibility records only settings that affect exact-group
 // selection, aggregation, or rollup identity. FilterFingerprint is a digest of
-// the effective user filters; raw user names never enter the artifact.
+// the rules that decide which queries count: the effective query filters (user
+// lists, blacklist_queries, whitelist_ips) and the client-query reads,
+// including whether async insert flushes were left out; raw filter values
+// never enter the artifact.
 type BaselineCompatibility struct {
 	FamilyAlgorithmVersion    string  `json:"family_algorithm_version"`
 	SimilarityThreshold       float64 `json:"similarity_threshold"`
@@ -453,7 +456,7 @@ func compatibilityMismatches(baseline, current BaselineCompatibility) []string {
 		mismatches = append(mismatches, "query-family similarity threshold differs from the baseline")
 	}
 	if baseline.FilterFingerprint != current.FilterFingerprint {
-		mismatches = append(mismatches, "effective query-analysis user filters differ from the baseline")
+		mismatches = append(mismatches, "effective query filters, or whether async insert flushes were left out (which needs query_kind on every server), differ from the baseline, or the baseline predates client-only reads")
 	}
 	if baseline.MinExecutions != current.MinExecutions {
 		mismatches = append(mismatches, "min-executions differs from the baseline")

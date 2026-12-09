@@ -21,6 +21,7 @@ import (
 	resourcepb "go.opentelemetry.io/proto/otlp/resource/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
@@ -139,13 +140,29 @@ func (o *OTELExporter) currentResource() *resourceState {
 // Plaintext chosen automatically (secure omitted, loopback collector) is held
 // to the local host: it ignores proxy settings and dials only loopback
 // addresses. An explicit secure: false dials as configured.
+// otlpConnectParams caps the wait between reconnect attempts. gRPC's default
+// backoff grows to two minutes, so after a collector outage the client kept
+// failing with a stale "connection refused" for many cycles after the collector
+// was back, and spans that were still inside the retry reach were lost. Five
+// seconds keeps a reconnect well inside one check interval.
+// MinConnectTimeout is gRPC's own default.
+var otlpConnectParams = grpc.ConnectParams{
+	Backoff: backoff.Config{
+		BaseDelay:  time.Second,
+		Multiplier: 1.6,
+		Jitter:     0.2,
+		MaxDelay:   5 * time.Second,
+	},
+	MinConnectTimeout: 20 * time.Second,
+}
+
 func NewOTELGRPCConn(cfg config.OTELConfig) (*grpc.ClientConn, error) {
 	name := cfg.Name
 	if name == "" {
 		name = "exporters.otel"
 	}
 	transport := config.TransportSummary(cfg.CollectorAddress, cfg.Secure, cfg.SecureSource)
-	opts := []grpc.DialOption{}
+	opts := []grpc.DialOption{grpc.WithConnectParams(otlpConnectParams)}
 
 	if cfg.Secure {
 		tlsConfig, err := newOTELTLSConfig(cfg)
@@ -404,10 +421,11 @@ func (o *OTELExporter) ExportQuery(ctx context.Context, log model.QueryLog) (mod
 		Status:            &tracepb.Status{Code: statusCode},
 	}
 
+	repaired := repairSpanUTF8(span)
 	if err := o.exportOTLPSpans(ctx, []*tracepb.Span{span}); err != nil {
-		return failedResult("otel", 1, err), err
+		return withRepairedStrings(failedResult("otel", 1, err), repaired), err
 	}
-	return acceptedCountResult("otel", 1, 1), nil
+	return withRepairedStrings(acceptedCountResult("otel", 1, 1), repaired), nil
 }
 
 // deterministicQueryIDs derives a stable 16-byte trace ID and 8-byte span ID
@@ -464,7 +482,7 @@ func (o *OTELExporter) convertToOTLPSpan(span model.OpenTelemetrySpan) *tracepb.
 
 	// Convert attributes map to OTLP attributes. The source attribute is emitted
 	// exactly once and stays first for consistency with ExportQuery. A source
-	// supplied by the span (for example, test-span) is authoritative.
+	// supplied by the span (for example, test-export) is authoritative.
 	attrs := make([]*commonpb.KeyValue, 0, len(span.Attributes)+len(span.StringSliceAttributes)+3)
 	attrs = append(attrs, StringAttr(liveSpanSourceKey, liveSpanSource(span.Attributes)))
 	attrs = append(attrs, StringAttr("hostname", span.Hostname))
@@ -576,14 +594,19 @@ func (o *OTELExporter) ExportSpans(ctx context.Context, spans []model.OpenTeleme
 	}
 
 	keys := make([]model.SpanKey, len(spans))
+	repaired := 0
 	err := o.streamChunks(ctx, len(spans), func(i int) *tracepb.Span {
 		keys[i] = model.KeyOf(spans[i])
-		return o.convertToOTLPSpan(spans[i])
+		s := o.convertToOTLPSpan(spans[i])
+		// Repair before streamChunks sizes the span: U+FFFD is three bytes,
+		// so a repaired string can be longer than the original.
+		repaired += repairSpanUTF8(s)
+		return s
 	})
 	if err != nil {
-		return failedResult("otel", len(spans), err), err
+		return withRepairedStrings(failedResult("otel", len(spans), err), repaired), err
 	}
-	return acceptedSpansResult("otel", len(spans), keys), nil
+	return withRepairedStrings(acceptedSpansResult("otel", len(spans), keys), repaired), nil
 }
 
 // grpcMaxBytes is the target max message size per gRPC call.
@@ -611,6 +634,9 @@ func (o *OTELExporter) buildExportRequest(st *resourceState, spans []*tracepb.Sp
 	if st.serverVersion != "" {
 		attrs = append(attrs, StringAttr("clickhouse.version", st.serverVersion))
 	}
+	// Built per chunk, so repairs here are not counted: the count would
+	// repeat for every chunk of every export.
+	repairKeyValuesUTF8(attrs)
 	return &collectorpb.ExportTraceServiceRequest{
 		ResourceSpans: []*tracepb.ResourceSpans{
 			{

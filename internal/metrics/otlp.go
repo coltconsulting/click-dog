@@ -159,6 +159,7 @@ func (m *Metrics) observeOTLP(observer otelmetric.Observer, instruments otlpInst
 		observer.ObserveInt64(instruments.counters[MetricExportAttempts], c.sent, attrs)
 		observer.ObserveInt64(instruments.counters[MetricExportAccepted], c.accepted, attrs)
 		observer.ObserveInt64(instruments.counters[MetricExportErrors], c.errors, attrs)
+		observer.ObserveInt64(instruments.counters[MetricExportRepairedStrings], c.repaired, attrs)
 	}
 
 	observer.ObserveInt64(instruments.counters[MetricCycleResults], s.cyclesSuccess, otelmetric.WithAttributes(attribute.String("result", string(cycleResultSuccess))))
@@ -176,8 +177,8 @@ func (m *Metrics) observeOTLP(observer otelmetric.Observer, instruments otlpInst
 	}
 
 	observer.ObserveFloat64(instruments.floatGauges[MetricBackoffIntervalSeconds], s.backoffIntervalSecs)
-	// Unlike Prometheus compatibility output, OTLP intentionally omits this
-	// point until a success exists so fresh starts do not look like 1970.
+	// Unlike the Prometheus scrape output, OTLP omits this point until a
+	// success exists so fresh starts do not look like 1970.
 	if s.lastSuccessUnix > 0 {
 		role := "active"
 		if s.leader == 0 {

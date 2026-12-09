@@ -30,3 +30,12 @@ func acceptedSpansResult(name string, sent int, keys []model.SpanKey) model.Expo
 	result.Accepted = keys
 	return result
 }
+
+// withRepairedStrings records on a single-sink result how many string values
+// the exporter repaired to valid UTF-8 before sending.
+func withRepairedStrings(result model.ExportResult, repaired int) model.ExportResult {
+	if len(result.Sinks) == 1 {
+		result.Sinks[0].RepairedStrings = repaired
+	}
+	return result
+}
