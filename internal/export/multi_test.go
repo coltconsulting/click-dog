@@ -756,3 +756,46 @@ func TestMultiExporter_SetServerVersionForwardsToStampers(t *testing.T) {
 		}
 	}
 }
+
+// repairingExporter reports a fixed UTF-8 repair count on its own sink status,
+// the way OTELExporter does.
+type repairingExporter struct {
+	mockExporter
+	repaired int
+}
+
+func (r *repairingExporter) ExportSpans(ctx context.Context, spans []model.OpenTelemetrySpan) (model.ExportResult, error) {
+	result, err := r.mockExporter.ExportSpans(ctx, spans)
+	result.Sinks = []model.ExportSinkStatus{{Name: "otel", Sent: len(spans), Accepted: result.TotalAccepted, RepairedStrings: r.repaired}}
+	return result, err
+}
+
+func (r *repairingExporter) ExportQuery(ctx context.Context, log model.QueryLog) (model.ExportResult, error) {
+	result, err := r.mockExporter.ExportQuery(ctx, log)
+	result.Sinks = []model.ExportSinkStatus{{Name: "otel", Sent: 1, Accepted: result.TotalAccepted, RepairedStrings: r.repaired}}
+	return result, err
+}
+
+func TestMultiExporter_ReportsRepairedStringsPerSink(t *testing.T) {
+	multi := NewMultiExporter(
+		[]model.SpanExporter{&repairingExporter{repaired: 3}, &mockExporter{}},
+		[]string{"otel_0", "splunk_hec"},
+	)
+
+	spansResult, err := multi.ExportSpans(context.Background(), multiTestSpans())
+	if err != nil {
+		t.Fatalf("ExportSpans: %v", err)
+	}
+	queryResult, err := multi.ExportQuery(context.Background(), model.QueryLog{QueryID: "q"})
+	if err != nil {
+		t.Fatalf("ExportQuery: %v", err)
+	}
+	for name, result := range map[string]model.ExportResult{"ExportSpans": spansResult, "ExportQuery": queryResult} {
+		if got := result.Sinks[0].RepairedStrings; got != 3 {
+			t.Errorf("%s: Sinks[0].RepairedStrings = %d, want 3", name, got)
+		}
+		if got := result.Sinks[1].RepairedStrings; got != 0 {
+			t.Errorf("%s: Sinks[1].RepairedStrings = %d, want 0", name, got)
+		}
+	}
+}

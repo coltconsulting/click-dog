@@ -75,6 +75,10 @@ Flags:
 		}
 		return 2
 	}
+	if err := rejectLeftoverArgs("click-dog check", fs, args); err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
+		return 2
+	}
 
 	allOK := true
 	sawWarnings := false
@@ -188,18 +192,20 @@ func runReadinessReport(out io.Writer, chReader *clickhouse.ClickHouseReader, cf
 	_, _ = fmt.Fprintf(out, "  [PASS] connection: %s:%d (%s)\n",
 		cfg.ClickHouse.Host, cfg.ClickHouse.Port, tlsMode)
 
-	enrichmentNeeded := cfg.Monitor.ShouldEnrichFromQueryLog() ||
-		len(cfg.Filters.WhitelistUsers) > 0 || len(cfg.Filters.BlacklistUsers) > 0
-
 	ctx, cancel := context.WithTimeout(context.Background(), readinessTimeout)
 	defer cancel()
-	checks := chReader.RunReadinessChecks(ctx, clickhouse.ReadinessOptions{
+	return printReadinessChecks(out, chReader.RunReadinessChecks(ctx, readinessOptions(cfg, lookback)))
+}
+
+// readinessOptions tells the readiness report which probes cfg needs.
+func readinessOptions(cfg *config.Config, lookback time.Duration) clickhouse.ReadinessOptions {
+	return clickhouse.ReadinessOptions{
 		Lookback:           lookback,
 		MinTraceDurationMs: cfg.Monitor.MinTraceDurationMs,
-		EnrichmentNeeded:   enrichmentNeeded,
-	})
-
-	return printReadinessChecks(out, checks)
+		EnrichmentNeeded:   queryLogNeeded(cfg),
+		QueryBlacklist:     len(cfg.Filters.BlacklistQueries) > 0,
+		UserBlacklist:      len(cfg.Filters.BlacklistUsers) > 0,
+	}
 }
 
 // printReadinessChecks renders the readiness report. It returns ok=false if any
@@ -220,4 +226,14 @@ func printReadinessChecks(out io.Writer, checks []clickhouse.ReadinessCheck) (ok
 		}
 	}
 	return ok, warned
+}
+
+// queryLogNeeded reports whether scheduled export reads system.query_log:
+// for enrichment, to resolve each query's users and client for the user lists
+// and whitelist_ips, or to tell client queries from remote work for
+// blacklist_queries. Each also needs clickhouse.query_id on spans.
+func queryLogNeeded(cfg *config.Config) bool {
+	return cfg.Monitor.ShouldEnrichFromQueryLog() ||
+		len(cfg.Filters.WhitelistUsers) > 0 || len(cfg.Filters.BlacklistUsers) > 0 ||
+		len(cfg.Filters.WhitelistIPs) > 0 || len(cfg.Filters.BlacklistQueries) > 0
 }

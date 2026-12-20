@@ -184,6 +184,12 @@ func renderTraceDrilldownTable(report analysis.TraceDrilldownReport) string {
 		if f.RepresentativeQuery != "" {
 			fmt.Fprintf(&b, "  representative_query: %s\n", f.RepresentativeQuery)
 		}
+		if s := f.Stats; s != nil {
+			fmt.Fprintf(&b, "  executions: %d  failed: %d (%.1f%%)  p95_ms: %.0f  p99_ms: %.0f\n",
+				s.ExecutionCount, s.FailedCount, s.FailureRate*100, s.P95DurationMs, s.P99DurationMs)
+			fmt.Fprintf(&b, "  max_memory: %d  p95_read_rows: %.0f  p95_read_bytes: %.0f\n",
+				s.MaxMemoryUsage, s.P95ReadRows, s.P95ReadBytes)
+		}
 	}
 
 	if len(report.Findings) > 0 {

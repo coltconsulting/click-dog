@@ -25,13 +25,17 @@ type Metrics struct {
 	spansFiltered int64
 	spansDupes    int64
 
+	// remoteWorkWithheld counts the filtered spans withheld under a query the
+	// blacklists could not judge, by one of KnownWithheldReasons.
+	remoteWorkWithheld map[string]int64
+
 	exportSinks map[string]exportSinkCounters
 
 	// Per-outcome cycle counters, exposed as cycle_results_total{result}.
 	// Mutually exclusive: every cycle increments exactly one of these, so their
-	// sum is the total cycle count. "skipped" covers cycles that touched no
-	// ClickHouse work (breaker open without canary, canary sentinel resolved to
-	// non-error). Kept as a fixed three-value enum to keep the result label
+	// sum is the total cycle count. "skipped" covers cycles that ran no span
+	// fetch (breaker open without canary, a cluster-mode standby, a successful
+	// canary). Kept as a fixed three-value enum to keep the result label
 	// low-cardinality.
 	cyclesSuccess int64
 	cyclesError   int64
@@ -90,10 +94,11 @@ type Metrics struct {
 	queryLogEnrichFailures  int64
 
 	// queryLogEnrichMatchRatio and spansWithQueryIDRatio are last-cycle
-	// gauges in [0.0, 1.0]. We emit them as 0 before the first observation
-	// (HELP text documents what 0 means); empty/skipped cycles preserve
-	// the previous value rather than zero it out so a single empty poll
-	// doesn't make the dashboard look catastrophic.
+	// gauges in [0.0, 1.0]. Empty/skipped cycles preserve the previous value
+	// rather than zero it out so a single empty poll doesn't make the
+	// dashboard look catastrophic. The match ratio has no sample until a
+	// lookup succeeds (queryLogEnrichSuccesses > 0): 0 would read as "no
+	// query was found" on an instance that never looks any up.
 	queryLogEnrichMatchRatio float64
 	spansWithQueryIDRatio    float64
 
@@ -119,6 +124,15 @@ type Metrics struct {
 	topologyWarnings map[string]bool
 }
 
+// Reason label values for click_dog_remote_work_spans_withheld_total.
+const (
+	WithheldReasonRemoteWork = "remote_work"
+	WithheldReasonNoQueryRow = "no_query_row"
+)
+
+// KnownWithheldReasons is the fixed set of series, all reported from startup.
+var KnownWithheldReasons = []string{WithheldReasonRemoteWork, WithheldReasonNoQueryRow}
+
 // Topology self-audit reason label values for click_dog_topology_warning.
 // Exported so internal/selfaudit writes the same canonical set the gauge is
 // initialized with. KnownTopologyReasons is the stable-0 series (alphabetical
@@ -135,6 +149,18 @@ type exportSinkCounters struct {
 	sent     int64
 	accepted int64
 	errors   int64
+	repaired int64
+}
+
+// roleLabelValue returns the role label for a leader gauge value: active for an
+// exporting instance, standby for a leader-gated standby. Every gauge that only
+// an exporting instance updates carries it. A standby still reports those
+// gauges, frozen at their last value, so a reader must be able to leave them out.
+func roleLabelValue(leader int) string {
+	if leader == 0 {
+		return "standby"
+	}
+	return "active"
 }
 
 // NormalizeExportSinkName returns the label used for a sink in metrics/logs.
@@ -196,6 +222,7 @@ func NewMetrics() *Metrics {
 	return &Metrics{
 		circuitBreakerState: "closed",
 		exportSinks:         make(map[string]exportSinkCounters),
+		remoteWorkWithheld:  make(map[string]int64, len(KnownWithheldReasons)),
 		leader:              1,
 		upSince:             time.Now(),
 		topologyWarnings:    topo,
@@ -230,6 +257,36 @@ func (m *Metrics) RecordSkippedCycleWithReason(durationMs int64, reason string) 
 	m.recordCycle(0, 0, 0, durationMs, nil, true, reason)
 }
 
+// RecordCanaryCycle records a cycle that ran the degraded-mode canary in place
+// of a span fetch, and whose canary succeeded. It counts as skipped: a count
+// query and one exported span cannot show that a span fetch would succeed.
+// The last cycle stays as the cycle recorded before it, so /status and the
+// last-cycle gauges keep describing that cycle, including its error, and
+// last_success_timestamp_seconds is not advanced. A failed canary is an error
+// cycle and goes through RecordCycle.
+func (m *Metrics) RecordCanaryCycle() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cyclesSkipped++
+}
+
+// RecordRemoteWorkWithheld adds one cycle's spans withheld under a query the
+// blacklists could not judge, by reason. The same spans count as filtered in
+// RecordCycle.
+func (m *Metrics) RecordRemoteWorkWithheld(byReason map[string]int) {
+	if len(byReason) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.remoteWorkWithheld == nil {
+		m.remoteWorkWithheld = make(map[string]int64, len(byReason))
+	}
+	for reason, n := range byReason {
+		m.remoteWorkWithheld[reason] += int64(n)
+	}
+}
+
 // RecordExportResult records per-sink export counters from an ExportResult.
 // It intentionally does not update the cycle counters; callers still report
 // live-mode dedup progress through RecordCycle using result.Accepted.
@@ -252,6 +309,7 @@ func (m *Metrics) RecordExportResult(result model.ExportResult) {
 		if sink.Error != nil {
 			c.errors++
 		}
+		c.repaired += int64(sink.RepairedStrings)
 		m.exportSinks[name] = c
 	}
 }
@@ -428,7 +486,8 @@ func (m *Metrics) RecordSpanLogPoll(rowCount int, newestRow time.Time) {
 // is the dashboard-facing duplicate of that signal).
 //
 // total is the number of distinct query_ids handed to
-// FetchQueryLogByQueryIDs; matched is len(returned queryLogMap). When
+// FetchQueryLogByQueryIDs; matched is how many of them a span matched a row
+// of (processor.MatchQueryLogs). When
 // total is 0 the function is a no-op — there was no work to attempt,
 // and bumping attempts here would inflate the failure rate during
 // healthy-but-quiet windows.
@@ -525,6 +584,11 @@ func (m *Metrics) render() []byte {
 	name = writePromMetricHeader(&b, MetricSpansFiltered)
 	_, _ = fmt.Fprintf(&b, "%s %d\n", name, m.spansFiltered)
 
+	name = writePromMetricHeader(&b, MetricRemoteWorkSpansWithheld)
+	for _, reason := range KnownWithheldReasons {
+		_, _ = fmt.Fprintf(&b, "%s{reason=\"%s\"} %d\n", name, reason, m.remoteWorkWithheld[reason])
+	}
+
 	name = writePromMetricHeader(&b, MetricSpansDuplicates)
 	_, _ = fmt.Fprintf(&b, "%s %d\n", name, m.spansDupes)
 
@@ -543,6 +607,11 @@ func (m *Metrics) render() []byte {
 		_, _ = fmt.Fprintf(&b, "%s{sink=\"%s\"} %d\n", name, promLabelValue(sink), m.exportSinks[sink].errors)
 	}
 
+	name = writePromMetricHeader(&b, MetricExportRepairedStrings)
+	for _, sink := range sortedExportSinkNames(m.exportSinks) {
+		_, _ = fmt.Fprintf(&b, "%s{sink=\"%s\"} %d\n", name, promLabelValue(sink), m.exportSinks[sink].repaired)
+	}
+
 	// Per-outcome cycle counter. The result label is a fixed three-value
 	// enum so cardinality stays bounded regardless of cycle volume.
 	name = writePromMetricHeader(&b, MetricCycleResults)
@@ -551,8 +620,9 @@ func (m *Metrics) render() []byte {
 	_, _ = fmt.Fprintf(&b, "%s{result=\"%s\"} %d\n", name, cycleResultSkipped, m.cyclesSkipped)
 
 	// Gauges
+	role := roleLabelValue(m.leader)
 	name = writePromMetricHeader(&b, MetricCircuitBreakerState)
-	_, _ = fmt.Fprintf(&b, "%s %d\n", name, circuitBreakerStateValue(m.circuitBreakerState))
+	_, _ = fmt.Fprintf(&b, "%s{role=\"%s\"} %d\n", name, role, circuitBreakerStateValue(m.circuitBreakerState))
 
 	name = writePromMetricHeader(&b, MetricLeader)
 	_, _ = fmt.Fprintf(&b, "%s %d\n", name, m.leader)
@@ -569,14 +639,9 @@ func (m *Metrics) render() []byte {
 	}
 
 	name = writePromMetricHeader(&b, MetricBackoffIntervalSeconds)
-	_, _ = fmt.Fprintf(&b, "%s %.1f\n", name, m.backoffIntervalSecs)
+	_, _ = fmt.Fprintf(&b, "%s{role=\"%s\"} %.1f\n", name, role, m.backoffIntervalSecs)
 
 	name = writePromMetricHeader(&b, MetricLastSuccessTimestampSeconds)
-	_, _ = fmt.Fprintf(&b, "%s %d\n", name, m.lastSuccessUnix)
-	role := "active"
-	if m.leader == 0 {
-		role = "standby"
-	}
 	_, _ = fmt.Fprintf(&b, "%s{role=\"%s\"} %d\n", name, role, m.lastSuccessUnix)
 
 	name = writePromMetricHeader(&b, MetricUptimeSeconds)
@@ -609,7 +674,7 @@ func (m *Metrics) render() []byte {
 	// ----------------------------------------------------------------------
 
 	name = writePromMetricHeader(&b, MetricSpanLogLastPollTimestamp)
-	_, _ = fmt.Fprintf(&b, "%s %d\n", name, m.spanLogLastPollUnix)
+	_, _ = fmt.Fprintf(&b, "%s{role=\"%s\"} %d\n", name, role, m.spanLogLastPollUnix)
 
 	// Age is computed at scrape time so the gauge keeps growing during
 	// empty cycles (which is the whole staleness signal). Before the
@@ -630,10 +695,10 @@ func (m *Metrics) render() []byte {
 	// the dashboard docs — `0` is genuinely ambiguous here, so alerts
 	// should always use `> threshold` rather than `== 0` or `< N`.
 	name = writePromMetricHeader(&b, MetricSpanLogNewestRowAgeSeconds)
-	_, _ = fmt.Fprintf(&b, "%s %.0f\n", name, newestRowAge)
+	_, _ = fmt.Fprintf(&b, "%s{role=\"%s\"} %.0f\n", name, role, newestRowAge)
 
 	name = writePromMetricHeader(&b, MetricSpanLogRowsLastCycle)
-	_, _ = fmt.Fprintf(&b, "%s %d\n", name, m.spanLogRowsLastCycle)
+	_, _ = fmt.Fprintf(&b, "%s{role=\"%s\"} %d\n", name, role, m.spanLogRowsLastCycle)
 
 	name = writePromMetricHeader(&b, MetricQueryLogEnrichmentAttempts)
 	_, _ = fmt.Fprintf(&b, "%s %d\n", name, m.queryLogEnrichAttempts)
@@ -644,14 +709,14 @@ func (m *Metrics) render() []byte {
 	name = writePromMetricHeader(&b, MetricQueryLogEnrichmentFailures)
 	_, _ = fmt.Fprintf(&b, "%s %d\n", name, m.queryLogEnrichFailures)
 
-	// Ratio gauges always emit; 0 before first observation is documented
-	// in HELP text. We could omit the line until first observation, but a
-	// stable metric set is friendlier for dashboards and recording rules.
+	// No sample until a lookup succeeds; see queryLogEnrichMatchRatio.
 	name = writePromMetricHeader(&b, MetricQueryLogEnrichmentMatchRatio)
-	_, _ = fmt.Fprintf(&b, "%s %.4f\n", name, m.queryLogEnrichMatchRatio)
+	if m.queryLogEnrichSuccesses > 0 {
+		_, _ = fmt.Fprintf(&b, "%s{role=\"%s\"} %.4f\n", name, role, m.queryLogEnrichMatchRatio)
+	}
 
 	name = writePromMetricHeader(&b, MetricSpansWithQueryIDRatio)
-	_, _ = fmt.Fprintf(&b, "%s %.4f\n", name, m.spansWithQueryIDRatio)
+	_, _ = fmt.Fprintf(&b, "%s{role=\"%s\"} %.4f\n", name, role, m.spansWithQueryIDRatio)
 
 	name = writePromMetricHeader(&b, MetricNormalizedQuerySupported)
 	_, _ = fmt.Fprintf(&b, "%s %d\n", name, m.normalizedQuerySupported)
@@ -692,7 +757,7 @@ func promLabelValue(s string) string {
 // share a port, avoiding a second goroutine + socket.
 type MuxExtension func(*http.ServeMux)
 
-// StartMetricsServer starts the scrape HTTP server for /metrics and /health.
+// StartMetricsServer starts the scrape HTTP server for /metrics.
 // Additional extensions may register handlers on the same mux (e.g. /healthz,
 // /readyz, /status from the health package).
 //
@@ -709,16 +774,6 @@ type MuxExtension func(*http.ServeMux)
 func StartMetricsServer(addr string, metrics *Metrics, extensions ...MuxExtension) (*http.Server, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", metrics.Handler())
-	// /health is the legacy always-200 liveness endpoint kept for
-	// backward compatibility. For K8s probes prefer /healthz (liveness)
-	// and /readyz (readiness) from the health package — they're mounted
-	// on this same mux when listener sharing is enabled and encode
-	// actual readiness signals rather than just "process is up".
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprintf(w, `{"status":"ok"}`)
-	})
 	for _, ext := range extensions {
 		ext(mux)
 	}
@@ -745,7 +800,7 @@ func StartAdminServer(addr string, flushChan chan<- struct{}) (*http.Server, err
 	}
 
 	if !isLoopbackAddress(addr) {
-		clicklog.Warn("Admin listener bound to non-loopback address %s — POST /flush is reachable off-host. Use 127.0.0.1:9091 (default) unless you have a specific reason.", addr)
+		clicklog.Warn("Admin listener bound to non-loopback address %s — POST /flush is reachable off-host. Use 127.0.0.1:9091 (default) unless there is a specific reason not to.", addr)
 	}
 
 	mux := http.NewServeMux()

@@ -390,6 +390,27 @@ func TestDoctorEnrichJoinSQL_MatchesRuntimeTerminalFilter(t *testing.T) {
 	}
 }
 
+// TestDoctorEnrichJoin_BoundsEventTimeToTheLookback pins the probe's read
+// bound: its query IDs come from spans that finished in the lookback, so it
+// reads query_log only from a margin before that, not since the day floor.
+func TestDoctorEnrichJoin_BoundsEventTimeToTheLookback(t *testing.T) {
+	reader := newDoctorReader(healthyDoctorRow, func(string) (driver.Rows, error) {
+		return newFakeRows([]any{"qid-1"}), nil
+	})
+	reader.RunReadinessChecks(context.Background(), ReadinessOptions{
+		Lookback:           10 * time.Minute,
+		MinTraceDurationMs: 1000,
+		EnrichmentNeeded:   true,
+	})
+	if !strings.Contains(doctorEnrichJoinSQL, "event_time >= now() - INTERVAL ? SECOND") {
+		t.Fatalf("enrichment-join probe lacks the event_time bound:\n%s", doctorEnrichJoinSQL)
+	}
+	args := reader.conn.(*doctorConn).rowArgs[strings.ReplaceAll(doctorEnrichJoinSQL, tblQueryLog, "system.query_log")]
+	if len(args) != 3 || args[1] != 1 || args[2] != 660 {
+		t.Errorf("join args = %v, want [ids 1 660] (one day, the lookback plus a minute)", args)
+	}
+}
+
 func TestReadinessStatusString(t *testing.T) {
 	cases := map[ReadinessStatus]string{
 		ReadinessPass: "PASS", ReadinessWarn: "WARN",
@@ -444,9 +465,15 @@ type doctorConn struct {
 	*fakeConn
 	rowFn  func(query string) driver.Row
 	rowsFn func(query string) (driver.Rows, error)
+	// rowArgs records each QueryRow's arguments by its SQL.
+	rowArgs map[string][]any
 }
 
-func (c *doctorConn) QueryRow(_ context.Context, query string, _ ...any) driver.Row {
+func (c *doctorConn) QueryRow(_ context.Context, query string, args ...any) driver.Row {
+	if c.rowArgs == nil {
+		c.rowArgs = map[string][]any{}
+	}
+	c.rowArgs[query] = args
 	return c.rowFn(query)
 }
 func (c *doctorConn) Query(_ context.Context, query string, _ ...any) (driver.Rows, error) {
@@ -587,5 +614,86 @@ func TestRunReadinessChecks_ClusterModeMixedNormalizedEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(ck.Detail, "2 of 3") {
 		t.Errorf("normalized check detail should include replica counts: %q", ck.Detail)
+	}
+}
+
+// TestRunReadinessChecks_RemoteWork covers the operations spec's "Check warns
+// that the blacklists withhold remote work" requirement. It never fails the
+// check.
+func TestRunReadinessChecks_RemoteWork(t *testing.T) {
+	const name = "remote work under the blacklists"
+	for _, tt := range []struct {
+		title              string
+		clusterMode        bool
+		opts               ReadinessOptions
+		found              doctorRow
+		want               ReadinessStatus
+		mentions, unspoken []string
+	}{
+		{
+			title: "blacklist_queries", opts: ReadinessOptions{QueryBlacklist: true}, found: doctorRow{vals: []any{uint64(3)}}, want: ReadinessWarn,
+			mentions: []string{"remote work for 3 queries", "blacklist_queries withholds any spans of that work", "remove blacklist_queries"}, unspoken: []string{"blacklist_users"},
+		},
+		{
+			title: "cluster mode", clusterMode: true, opts: ReadinessOptions{QueryBlacklist: true}, found: doctorRow{vals: []any{uint64(3)}}, want: ReadinessWarn,
+			mentions: []string{"remote work for 3 queries"},
+		},
+		{
+			title: "both blacklists", opts: ReadinessOptions{QueryBlacklist: true, UserBlacklist: true}, found: doctorRow{vals: []any{uint64(1)}}, want: ReadinessWarn,
+			mentions: []string{"remove blacklist_queries", "blacklist_users still withholds"},
+		},
+		{
+			title: "blacklist_users alone", opts: ReadinessOptions{UserBlacklist: true}, found: doctorRow{vals: []any{uint64(1)}}, want: ReadinessWarn,
+			mentions: []string{"remove blacklist_users", "records no initial user"}, unspoken: []string{"blacklist_queries"},
+		},
+		{
+			title: "a failed read", opts: ReadinessOptions{QueryBlacklist: true}, found: doctorRow{err: errors.New("ACCESS_DENIED")}, want: ReadinessWarn,
+			mentions: []string{"could not tell", "ACCESS_DENIED"},
+		},
+		{title: "none", opts: ReadinessOptions{QueryBlacklist: true}, found: doctorRow{vals: []any{uint64(0)}}, want: ReadinessPass},
+		{title: "neither blacklist", want: -1},
+	} {
+		t.Run(tt.title, func(t *testing.T) {
+			var seen []string
+			reader := newDoctorReader(func(query string) driver.Row {
+				if strings.Contains(query, "AS remote_work_queries") {
+					seen = append(seen, query)
+					return tt.found
+				}
+				return healthyDoctorRow(query)
+			}, func(string) (driver.Rows, error) { return newFakeRows([]any{"qid-1"}), nil })
+			if tt.clusterMode {
+				reader.cluster, reader.useClusterQueries = "prod", true
+			}
+			tt.opts.EnrichmentNeeded = true
+			checks := reader.RunReadinessChecks(context.Background(), tt.opts)
+			if hasFail(checks) {
+				t.Errorf("the check failed: %v", checks)
+			}
+			ck, ok := findCheck(checks, name)
+			if !ok {
+				if tt.want != -1 || len(seen) != 0 {
+					t.Fatalf("ran %d probes, and no %q line in %v", len(seen), name, checkNames(checks))
+				}
+				return
+			}
+			if ck.Status != tt.want {
+				t.Errorf("status = %s, want %s", ck.Status, tt.want)
+			}
+			text := ck.Detail + "\n" + ck.Remedy
+			for _, m := range tt.mentions {
+				if !strings.Contains(text, m) {
+					t.Errorf("line lacks %q:\n%s", m, text)
+				}
+			}
+			for _, u := range tt.unspoken {
+				if strings.Contains(text, u) {
+					t.Errorf("line mentions %q:\n%s", u, text)
+				}
+			}
+			if onlyNoUser := strings.Contains(seen[0], "initial_user = ''"); onlyNoUser == tt.opts.QueryBlacklist {
+				t.Errorf("probe narrowed to rows with no initial user = %v, want %v", onlyNoUser, !tt.opts.QueryBlacklist)
+			}
+		})
 	}
 }

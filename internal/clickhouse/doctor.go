@@ -17,7 +17,7 @@ import (
 // exclude everything, spans may lack clickhouse.query_id (breaking enrichment +
 // user filters), or normalized_query_hash may be unavailable (empty
 // query-family widgets). `click-dog check` runs these probes by default;
-// `--quick` (and the offline `-validate` mode) skip them.
+// `--quick` (and the offline `validate` command) skip them.
 //
 // Gathering (live queries) is split from evaluation (pure classification) so
 // the pass/warn/fail decisions are unit-testable without a live connection,
@@ -70,9 +70,15 @@ type ReadinessOptions struct {
 	// distribution check can report whether any recent span would qualify.
 	MinTraceDurationMs int
 	// EnrichmentNeeded is true when the current config relies on system.query_log
-	// (enrich_from_query_log, or user whitelist/blacklist). When true a missing
-	// query_log fails the command; otherwise it only warns.
+	// (enrich_from_query_log, the user lists, whitelist_ips, or
+	// blacklist_queries), and so on clickhouse.query_id on spans. When true a
+	// missing query_log fails the command; otherwise it only warns.
 	EnrichmentNeeded bool
+	// QueryBlacklist and UserBlacklist mirror whether blacklist_queries and
+	// blacklist_users are set. Either withholds remote work, which the remote
+	// work check looks for.
+	QueryBlacklist bool
+	UserBlacklist  bool
 	// SampleLimit caps how many distinct span query IDs are pulled to probe the
 	// enrichment join. Defaults to defaultReadinessSampleLimit when <= 0.
 	SampleLimit int
@@ -135,14 +141,42 @@ const doctorQueryLogCountSQL = `
 // (QueryFinish / ExceptionWhileProcessing), so the probe must too — counting
 // QueryStart rows would overstate join viability versus what enrichment can
 // actually match. countDistinct keeps "matched" comparable to the number of
-// sampled query IDs (query_log has multiple rows per query_id).
+// sampled query IDs (query_log has multiple rows per query_id). The sampled
+// query spans finished inside the lookback, so their finish rows were stamped
+// no earlier than a moment before it; the event_time bound, one
+// doctorEnrichJoinMargin wider, keeps the probe to those granules as the
+// runtime lookup is (queryLogReadFloor).
 const doctorEnrichJoinSQL = `
 			SELECT countDistinct(query_id) AS matched
 			FROM ` + tblQueryLog + `
 			WHERE query_id IN ?
 			  AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
 			  AND event_date >= today() - INTERVAL ? DAY
+			  AND event_time >= now() - INTERVAL ? SECOND
 		`
+
+// doctorEnrichJoinMargin widens the enrichment probe's event_time bound past
+// the lookback the query IDs were sampled from.
+const doctorEnrichJoinMargin = queryLogStartMargin
+
+// doctorRemoteWorkSQL counts the client queries whose remote work finished in the
+// last hour. Tasks of a distributed query plan record a zero initial start and
+// write no query span, so they are skipped. The verb holds
+// doctorRemoteWorkNoUserSQL or nothing.
+const doctorRemoteWorkSQL = `
+			SELECT uniqExact(initial_query_id) AS remote_work_queries
+			FROM ` + tblQueryLog + `
+			WHERE event_date >= toDate(now() - INTERVAL 1 HOUR)
+			  AND event_time >= now() - INTERVAL 1 HOUR
+			  AND type != 'QueryStart'
+			  AND is_initial_query = 0
+			  AND initial_query_start_time > toDateTime(0)%s
+		`
+
+// doctorRemoteWorkNoUserSQL narrows doctorRemoteWorkSQL to what blacklist_users
+// alone withholds.
+const doctorRemoteWorkNoUserSQL = `
+			  AND initial_user = ''`
 
 // readinessObs holds the raw observations from the live queries. Evaluation is
 // a pure function of this struct.
@@ -150,6 +184,8 @@ type readinessObs struct {
 	lookback           time.Duration
 	minTraceDurationMs int
 	enrichmentNeeded   bool
+	queryBlacklist     bool
+	userBlacklist      bool
 	useClusterQueries  bool
 	clusterName        string
 
@@ -169,6 +205,10 @@ type readinessObs struct {
 	joinSampleIDs int
 	joinErr       error
 	joinMatched   uint64
+
+	// remoteWorkQueries counts the client queries doctorRemoteWorkSQL finds.
+	remoteWorkErr     error
+	remoteWorkQueries uint64
 
 	normErr              error
 	normSupported        bool
@@ -190,11 +230,19 @@ func (c *ClickHouseReader) RunReadinessChecks(ctx context.Context, opts Readines
 	return evaluateReadiness(c.gatherReadiness(ctx, opts))
 }
 
+// withholdsRemoteWork reports whether a blacklist that withholds remote work is
+// set.
+func (obs readinessObs) withholdsRemoteWork() bool {
+	return obs.queryBlacklist || obs.userBlacklist
+}
+
 func (c *ClickHouseReader) gatherReadiness(ctx context.Context, opts ReadinessOptions) readinessObs {
 	obs := readinessObs{
 		lookback:           opts.Lookback,
 		minTraceDurationMs: opts.MinTraceDurationMs,
 		enrichmentNeeded:   opts.EnrichmentNeeded,
+		queryBlacklist:     opts.QueryBlacklist,
+		userBlacklist:      opts.UserBlacklist,
 		useClusterQueries:  c.useClusterQueries,
 		clusterName:        c.cluster,
 	}
@@ -208,10 +256,10 @@ func (c *ClickHouseReader) gatherReadiness(ctx context.Context, opts ReadinessOp
 		[]interface{}{opts.MinTraceDurationMs, lookbackDays, lookbackSeconds},
 		&obs.spanTotal, &obs.spanQualifying, &obs.spanMaxUs)
 
-	// clickhouse.query_id presence — only probed when enrichment/user-filters
-	// are configured. Otherwise query_id on spans is irrelevant and the extra
-	// attribute-Map scan over the lookback isn't worth running. Also requires
-	// the span log to be readable.
+	// clickhouse.query_id presence — only probed when enrichment or a
+	// trace-scoped filter is configured. Otherwise query_id on spans is
+	// irrelevant and the extra attribute-Map scan over the lookback isn't worth
+	// running. Also requires the span log to be readable.
 	if opts.EnrichmentNeeded && obs.spanLogErr == nil {
 		qidSQL := strings.ReplaceAll(doctorQueryIDPresenceSQL, tblSpanLog, c.spanLogRef)
 		obs.qidSampleErr = c.scanRow(ctx, qidSQL,
@@ -235,8 +283,18 @@ func (c *ClickHouseReader) gatherReadiness(ctx context.Context, opts ReadinessOp
 		if err == nil && len(ids) > 0 {
 			joinSQL := strings.ReplaceAll(doctorEnrichJoinSQL, tblQueryLog, c.queryLogRef)
 			obs.joinErr = c.scanRow(ctx, joinSQL,
-				[]interface{}{ids, lookbackDays}, &obs.joinMatched)
+				[]interface{}{ids, lookbackDays, lookbackSeconds + int(doctorEnrichJoinMargin.Seconds())}, &obs.joinMatched)
 		}
+	}
+
+	// Remote work, which the blacklists withhold.
+	if obs.withholdsRemoteWork() {
+		only := ""
+		if !opts.QueryBlacklist {
+			only = doctorRemoteWorkNoUserSQL
+		}
+		remoteSQL := strings.ReplaceAll(fmt.Sprintf(doctorRemoteWorkSQL, only), tblQueryLog, c.queryLogRef)
+		obs.remoteWorkErr = c.scanRow(ctx, remoteSQL, nil, &obs.remoteWorkQueries)
 	}
 
 	// normalized_query_hash support (drives query-family dashboard widgets).
@@ -342,7 +400,7 @@ func evaluateReadiness(obs readinessObs) []ReadinessCheck {
 		// Span log already failed; sampling is impossible. No separate line.
 	case !obs.enrichmentNeeded:
 		add("clickhouse.query_id on spans", ReadinessSkip,
-			"enrichment and user filters are not configured; query_id propagation not checked", "")
+			"enrichment and the query filters are not configured; query_id propagation not checked", "")
 	case obs.qidSampleErr != nil:
 		add("clickhouse.query_id on spans", ReadinessWarn,
 			fmt.Sprintf("could not sample span attributes: %v", obs.qidSampleErr), "")
@@ -351,7 +409,7 @@ func evaluateReadiness(obs readinessObs) []ReadinessCheck {
 	case obs.qidWith == 0:
 		add("clickhouse.query_id on spans", ReadinessWarn,
 			fmt.Sprintf("0 of %d recent spans carry clickhouse.query_id", obs.qidSampled),
-			"query_log enrichment and user filters need clickhouse.query_id on spans; ensure ClickHouse propagates query_id into span attributes")
+			"query_log enrichment and the user, IP, and query filters need clickhouse.query_id on spans; without it the filters drop every trace. Ensure ClickHouse propagates query_id into span attributes")
 	default:
 		add("clickhouse.query_id on spans", ReadinessPass,
 			fmt.Sprintf("%d of %d recent spans carry clickhouse.query_id", obs.qidWith, obs.qidSampled), "")
@@ -367,7 +425,7 @@ func evaluateReadiness(obs readinessObs) []ReadinessCheck {
 			detail += " (not required by current config)"
 		}
 		add("query_log readable", status, detail,
-			"grant SELECT on system.query_log (needed for enrichment, backfill, user filters, and query-family dashboards)"+clusterGrant)
+			"grant SELECT on system.query_log (needed for enrichment, backfill, the user, IP, and query filters, and query-family dashboards)"+clusterGrant)
 	} else {
 		add("query_log readable", ReadinessPass,
 			fmt.Sprintf("system.query_log is selectable (%d rows in the last %s)", obs.queryLogCount, lookbackDesc), "")
@@ -379,7 +437,7 @@ func evaluateReadiness(obs readinessObs) []ReadinessCheck {
 		// One of the tables is unreadable; the join verdict would be misleading.
 	case !obs.enrichmentNeeded:
 		add("query_log enrichment join", ReadinessSkip,
-			"enrichment and user filters are not configured; enrichment join not checked", "")
+			"enrichment and the query filters are not configured; enrichment join not checked", "")
 	case obs.joinSampleErr != nil:
 		add("query_log enrichment join", ReadinessWarn,
 			fmt.Sprintf("could not sample span query IDs: %v", obs.joinSampleErr), "")
@@ -396,6 +454,11 @@ func evaluateReadiness(obs readinessObs) []ReadinessCheck {
 	default:
 		add("query_log enrichment join", ReadinessPass,
 			fmt.Sprintf("%d of %d sampled span query IDs found in system.query_log", obs.joinMatched, obs.joinSampleIDs), "")
+	}
+
+	// --- remote work the blacklists withhold ---
+	if obs.withholdsRemoteWork() {
+		add(remoteWorkCheck(obs))
 	}
 
 	// --- normalized_query_hash support ---
@@ -443,6 +506,31 @@ func evaluateReadiness(obs readinessObs) []ReadinessCheck {
 	}
 
 	return checks
+}
+
+// remoteWorkCheck reports whether the blacklists withhold remote work that ran in
+// the last hour.
+func remoteWorkCheck(obs readinessObs) (name string, status ReadinessStatus, detail, remedy string) {
+	name = "remote work under the blacklists"
+	filter, work := "blacklist_queries", "remote work"
+	if !obs.queryBlacklist {
+		filter, work = "blacklist_users", "remote work that records no initial user"
+	}
+	switch {
+	case obs.remoteWorkErr != nil:
+		return name, ReadinessWarn,
+			fmt.Sprintf("could not tell whether %s withholds remote work: %v", filter, obs.remoteWorkErr),
+			"run the check again; if the read timed out, raise clickhouse.query_timeout_s"
+	case obs.remoteWorkQueries == 0:
+		return name, ReadinessPass, fmt.Sprintf("found no %s in the last hour", work), ""
+	}
+	remedy = fmt.Sprintf("remove %s to export them", filter)
+	if obs.queryBlacklist && obs.userBlacklist {
+		remedy += "; blacklist_users still withholds remote work that records no initial user"
+	}
+	return name, ReadinessWarn,
+		fmt.Sprintf("in the last hour ClickHouse ran %s for %d queries; %s withholds any spans of that work", work, obs.remoteWorkQueries, filter),
+		remedy
 }
 
 // formatLookback renders a lookback window for human-readable detail strings.

@@ -105,7 +105,7 @@ func TestIntegration_QueryFamilies_AggregateExactClusterFixtures(t *testing.T) {
 	defer reader.Close()
 
 	ctx := context.Background()
-	logs, err := reader.FetchQueryLogByQueryIDs(ctx, queryIDs, 1)
+	logs, err := reader.FetchQueryLogByQueryIDs(ctx, queryIDs, 1, uint64(fixture.WindowStart.UnixMicro()))
 	if err != nil {
 		t.Fatalf("FetchQueryLogByQueryIDs: %v", err)
 	}
@@ -115,10 +115,7 @@ func TestIntegration_QueryFamilies_AggregateExactClusterFixtures(t *testing.T) {
 
 	var wantHash uint64
 	for _, queryID := range queryIDs {
-		log, ok := logs[queryID]
-		if !ok {
-			t.Fatalf("cluster enrichment omitted fixture query %q", queryID)
-		}
+		log := onlyRow(t, logs, queryID)
 		if log.NormalizedQueryHash == 0 {
 			t.Fatalf("fixture query %q has zero normalized hash", queryID)
 		}

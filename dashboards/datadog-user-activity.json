@@ -1,6 +1,6 @@
 {
-  "title": "Click-Dog: Exported User Activity",
-  "description": "Live-span-only review of ClickHouse user activity exported by click-dog from system.opentelemetry_span_log. Searchable tables relate users to databases, tables, statement operations, and access types using automatic query_log enrichment. Counts cover only the qualified/exported stream selected by monitor.min_trace_duration_ms and configured filters; this is an operational view, not a complete audit log. Backfill spans from system.query_log use the separate clickhouse.query/db.* contract and are intentionally outside this dashboard.",
+  "title": "Click-Dog: User Activity",
+  "description": "Who runs which queries, and which databases and tables they use. Shows only the queries Click-Dog sent to Datadog. This is not a complete audit log. Help: https://click-dog.com/integrations/datadog/dashboards/",
   "layout_type": "ordered",
   "reflow_type": "fixed",
   "template_variables": [
@@ -16,7 +16,7 @@
     },
     {
       "name": "user",
-      "prefix": "@query_log.user",
+      "prefix": "@query_log.initial_user",
       "default": "*"
     },
     {
@@ -50,7 +50,7 @@
       "id": 1,
       "definition": {
         "type": "note",
-        "content": "# Click-Dog — Exported User Activity\nExported activity, not total ClickHouse traffic and not a complete audit record. `monitor.min_trace_duration_ms` and filters select this stream.\n\nAll widgets use the selected time range. Search each table; click a row for traces.",
+        "content": "# Who runs which queries?\nThis shows only the queries Click-Dog sent to Datadog, not all ClickHouse traffic. It is not a complete audit record. `monitor.min_trace_duration_ms` and the filters in the Click-Dog config decide which queries are sent. A query that runs on several servers can count more than once.\n\nTo filter by database or table, put stars around the name: `*my_db.my_table*`. Without the stars, nothing matches.\n\nTo see traces, click a table row and choose **View traces**.",
         "background_color": "blue",
         "font_size": "14",
         "text_align": "left",
@@ -58,26 +58,12 @@
         "show_tick": false,
         "has_padding": true
       },
-      "layout": {"x": 0, "y": 0, "width": 12, "height": 2}
-    },
-    {
-      "id": 10,
-      "definition": {
-        "type": "note",
-        "content": "## Exported Activity Summary",
-        "background_color": "green",
-        "font_size": "14",
-        "text_align": "left",
-        "vertical_align": "center",
-        "show_tick": false,
-        "has_padding": true
-      },
-      "layout": {"x": 0, "y": 2, "width": 12, "height": 1}
+      "layout": {"x": 0, "y": 0, "width": 12, "height": 3}
     },
     {
       "id": 11,
       "definition": {
-        "title": "Exported activity",
+        "title": "Queries",
         "title_size": "16",
         "title_align": "left",
         "type": "query_value",
@@ -85,7 +71,7 @@
         "precision": 0,
         "requests": [
           {
-            "formulas": [{"formula": "query1"}],
+            "formulas": [{"formula": "default_zero(query1)"}],
             "queries": [
               {
                 "data_source": "spans",
@@ -105,7 +91,7 @@
     {
       "id": 12,
       "definition": {
-        "title": "Active users",
+        "title": "Users",
         "title_size": "16",
         "title_align": "left",
         "type": "query_value",
@@ -113,14 +99,14 @@
         "precision": 0,
         "requests": [
           {
-            "formulas": [{"formula": "query1"}],
+            "formulas": [{"formula": "default_zero(query1)"}],
             "queries": [
               {
                 "data_source": "spans",
                 "name": "query1",
                 "search": {"query": "$service resource_name:query @click_dog.source:span_log @query_log.user:* $env $user $database $table $operation $access_type $host"},
                 "indexes": ["*"],
-                "compute": {"aggregation": "cardinality", "metric": "@query_log.user"},
+                "compute": {"aggregation": "cardinality", "metric": "@query_log.initial_user"},
                 "group_by": []
               }
             ],
@@ -133,7 +119,7 @@
     {
       "id": 13,
       "definition": {
-        "title": "Exported reads",
+        "title": "Reads",
         "title_size": "16",
         "title_align": "left",
         "type": "query_value",
@@ -141,7 +127,7 @@
         "precision": 0,
         "requests": [
           {
-            "formulas": [{"formula": "query1"}],
+            "formulas": [{"formula": "default_zero(query1)"}],
             "queries": [
               {
                 "data_source": "spans",
@@ -161,7 +147,7 @@
     {
       "id": 14,
       "definition": {
-        "title": "Exported writes",
+        "title": "Writes",
         "title_size": "16",
         "title_align": "left",
         "type": "query_value",
@@ -169,7 +155,7 @@
         "precision": 0,
         "requests": [
           {
-            "formulas": [{"formula": "query1"}],
+            "formulas": [{"formula": "default_zero(query1)"}],
             "queries": [
               {
                 "data_source": "spans",
@@ -189,7 +175,7 @@
     {
       "id": 15,
       "definition": {
-        "title": "Exported DDL",
+        "title": "Schema changes (DDL)",
         "title_size": "16",
         "title_align": "left",
         "type": "query_value",
@@ -197,7 +183,7 @@
         "precision": 0,
         "requests": [
           {
-            "formulas": [{"formula": "query1"}],
+            "formulas": [{"formula": "default_zero(query1)"}],
             "queries": [
               {
                 "data_source": "spans",
@@ -217,7 +203,7 @@
     {
       "id": 16,
       "definition": {
-        "title": "Exported failures",
+        "title": "Failed queries",
         "title_size": "16",
         "title_align": "left",
         "type": "query_value",
@@ -225,7 +211,7 @@
         "precision": 0,
         "requests": [
           {
-            "formulas": [{"formula": "query1"}],
+            "formulas": [{"formula": "default_zero(query1)"}],
             "queries": [
               {
                 "data_source": "spans",
@@ -246,7 +232,7 @@
       "id": 20,
       "definition": {
         "type": "note",
-        "content": "## Activity Over Time",
+        "content": "## Over Time",
         "background_color": "green",
         "font_size": "14",
         "text_align": "left",
@@ -259,7 +245,7 @@
     {
       "id": 21,
       "definition": {
-        "title": "Exported activity by access type",
+        "title": "Queries by access type",
         "title_size": "16",
         "title_align": "left",
         "type": "timeseries",
@@ -297,7 +283,7 @@
       "id": 30,
       "definition": {
         "type": "note",
-        "content": "## Searchable Relationship Lists",
+        "content": "## Details by User",
         "background_color": "green",
         "font_size": "14",
         "text_align": "left",
@@ -310,7 +296,7 @@
     {
       "id": 31,
       "definition": {
-        "title": "Users and access types — exported activity",
+        "title": "Queries by user and access type",
         "title_size": "16",
         "title_align": "left",
         "type": "query_table",
@@ -318,7 +304,7 @@
         "requests": [
           {
             "formulas": [
-              {"formula": "query1", "alias": "exported activity", "limit": {"count": 100, "order": "desc"}}
+              {"formula": "query1", "alias": "queries", "limit": {"count": 100, "order": "desc"}}
             ],
             "queries": [
               {
@@ -328,7 +314,7 @@
                 "indexes": ["*"],
                 "compute": {"aggregation": "count"},
                 "group_by": {
-                  "fields": ["@query_log.user", "@query_log.access_type"],
+                  "fields": ["@query_log.initial_user", "@query_log.access_type"],
                   "sort": {"aggregation": "count", "order": "desc"}
                 }
               }
@@ -342,7 +328,7 @@
     {
       "id": 32,
       "definition": {
-        "title": "User → database — exported activity",
+        "title": "Queries by user and databases",
         "title_size": "16",
         "title_align": "left",
         "type": "query_table",
@@ -350,7 +336,7 @@
         "requests": [
           {
             "formulas": [
-              {"formula": "query1", "alias": "exported activity", "limit": {"count": 100, "order": "desc"}}
+              {"formula": "query1", "alias": "queries", "limit": {"count": 100, "order": "desc"}}
             ],
             "queries": [
               {
@@ -360,7 +346,7 @@
                 "indexes": ["*"],
                 "compute": {"aggregation": "count"},
                 "group_by": {
-                  "fields": ["@query_log.user", "@query_log.databases", "@query_log.access_type"],
+                  "fields": ["@query_log.initial_user", "@query_log.databases", "@query_log.access_type"],
                   "sort": {"aggregation": "count", "order": "desc"}
                 }
               }
@@ -374,7 +360,7 @@
     {
       "id": 33,
       "definition": {
-        "title": "User → table — exported activity",
+        "title": "Queries by user and tables",
         "title_size": "16",
         "title_align": "left",
         "type": "query_table",
@@ -382,7 +368,7 @@
         "requests": [
           {
             "formulas": [
-              {"formula": "query1", "alias": "exported activity", "limit": {"count": 100, "order": "desc"}}
+              {"formula": "query1", "alias": "queries", "limit": {"count": 100, "order": "desc"}}
             ],
             "queries": [
               {
@@ -392,7 +378,7 @@
                 "indexes": ["*"],
                 "compute": {"aggregation": "count"},
                 "group_by": {
-                  "fields": ["@query_log.user", "@query_log.tables", "@query_log.operation"],
+                  "fields": ["@query_log.initial_user", "@query_log.tables", "@query_log.operation"],
                   "sort": {"aggregation": "count", "order": "desc"}
                 }
               }
@@ -406,7 +392,7 @@
     {
       "id": 34,
       "definition": {
-        "title": "User → operation — exported activity",
+        "title": "Queries by user and operation",
         "title_size": "16",
         "title_align": "left",
         "type": "query_table",
@@ -414,7 +400,7 @@
         "requests": [
           {
             "formulas": [
-              {"formula": "query1", "alias": "exported activity", "limit": {"count": 100, "order": "desc"}}
+              {"formula": "query1", "alias": "queries", "limit": {"count": 100, "order": "desc"}}
             ],
             "queries": [
               {
@@ -424,7 +410,7 @@
                 "indexes": ["*"],
                 "compute": {"aggregation": "count"},
                 "group_by": {
-                  "fields": ["@query_log.user", "@query_log.operation", "@query_log.access_type"],
+                  "fields": ["@query_log.initial_user", "@query_log.operation", "@query_log.access_type"],
                   "sort": {"aggregation": "count", "order": "desc"}
                 }
               }
@@ -439,7 +425,7 @@
       "id": 900,
       "definition": {
         "type": "group",
-        "title": "Coverage and table help",
+        "title": "Help",
         "layout_type": "ordered",
         "show_title": true,
         "widgets": [
@@ -447,7 +433,7 @@
             "id": 901,
             "definition": {
               "type": "note",
-              "content": "## Data coverage\n\n**Live-span dashboard.** Reviews root query spans from `system.opentelemetry_span_log` using `resource_name:query @click_dog.source:span_log`, with user/database/table/operation metadata from automatic `query_log.*` enrichment.\n\n**Scope.** Counts are exported activity, not total ClickHouse traffic, and this is not a complete audit record. `monitor.min_trace_duration_ms` and query/operation/IP/user filters determine which activity appears.\n\nUse the dashboard filters to narrow every widget. Each relationship table also has a search bar for its visible user, database, table, operation, and access-type values. If operation/access-type widgets are empty while other activity is present, check `click_dog.query_operation_supported`; `0` means the startup `query_kind` capability probe disabled those dimensions.\n\n## Exported Activity Summary\nUsers and statement classes in the qualified live-span stream.\n\n## Activity Over Time\nStatement access classes are derived from `system.query_log.query_kind`, not from read/write row counters.\n\n## Searchable Relationship Lists\nSearch inside each table, or use the dashboard filters to constrain every list together. Multi-value database/table attributes fan out to individual facet values.\n\nTable search filters the returned top 100 rows. Use the dashboard filters to narrow the source query, or click a row and select **View traces**. Double-click a widget title for full screen.",
+              "content": "**Databases and tables:** each row is one combination. A query that reads two tables is one row with both names, not two rows.\n\n**Everything is 0 or empty:** no data is arriving, or `monitor.enrich_from_query_log` is `false`. Run `click-dog check`.\n\n**Users is 0 but Queries is not:** an earlier Click-Dog version sent the queries. Upgrade Click-Dog.\n\n**Reads and Writes are 0 but Queries is not:** search the Metrics Explorer for `click_dog.query_operation_supported`. If it is 0, Click-Dog could not find the `query_kind` column in `system.query_log` on every replica. Upgrade ClickHouse where it is missing, then restart Click-Dog. Until then, the tables are empty.\n\n**Search:** the box in each table searches the 100 rows shown. The filters at the top search everything.\n\n**Backfill:** queries exported with `click-dog backfill` are not shown here. [More](https://click-dog.com/integrations/datadog/dashboards/#user-activity-dashboard-data-source-contract)",
               "background_color": "white",
               "font_size": "14",
               "text_align": "left",
@@ -459,17 +445,12 @@
               "x": 0,
               "y": 0,
               "width": 12,
-              "height": 10
+              "height": 4
             }
           }
         ]
       },
-      "layout": {
-        "x": 0,
-        "y": 33,
-        "width": 12,
-        "height": 11
-      }
+      "layout": {"x": 0, "y": 33, "width": 12, "height": 5}
     }
   ]
 }

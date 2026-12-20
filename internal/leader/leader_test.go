@@ -451,3 +451,47 @@ func TestLeaderElection_AwaitJoin_ZeroValueAndCanceledContext(t *testing.T) {
 		t.Fatal("canceled context must not report joined")
 	}
 }
+
+// TestApplyCandidates_FiresCallbackOncePerTransition covers a leader whose own
+// candidate is gone from the list after a lost session while another node's
+// remains. That must fire onDemoted like any other demotion. Repeated lists
+// with the same leader must fire nothing. Sequence numbers only increase, as
+// they do in Keeper.
+func TestApplyCandidates_FiresCallbackOncePerTransition(t *testing.T) {
+	const (
+		first    = "candidate-0000000001"
+		self     = "candidate-0000000002"
+		peer     = "candidate-0000000003"
+		rejoined = "candidate-0000000004"
+	)
+	promoted, demoted := 0, 0
+	le := &LeaderElection{
+		onPromoted: func() { promoted++ },
+		onDemoted:  func() { demoted++ },
+	}
+
+	for _, step := range []struct {
+		name              string
+		mySeq             string
+		children          []string
+		leader            bool
+		promoted, demoted int
+	}{
+		{"joins behind the leader", self, []string{first, self}, false, 0, 0},
+		{"leader leaves", self, []string{self}, true, 1, 0},
+		{"another node joins behind", self, []string{self, peer}, true, 1, 0},
+		{"own candidate gone", self, []string{peer}, false, 1, 1},
+		{"same list again", self, []string{peer}, false, 1, 1},
+		{"rejoins behind the new leader", rejoined, []string{peer, rejoined}, false, 1, 1},
+		{"new leader leaves", rejoined, []string{rejoined}, true, 2, 1},
+	} {
+		le.mySeq = step.mySeq
+		if err := le.applyCandidates(step.children); err != nil {
+			t.Fatalf("%s: applyCandidates: %v", step.name, err)
+		}
+		if le.IsLeader() != step.leader || promoted != step.promoted || demoted != step.demoted {
+			t.Errorf("%s: IsLeader()=%v promoted=%d demoted=%d, want %v, %d, %d",
+				step.name, le.IsLeader(), promoted, demoted, step.leader, step.promoted, step.demoted)
+		}
+	}
+}
