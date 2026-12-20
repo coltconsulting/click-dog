@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
+	"github.com/coltconsulting/click-dog/internal/model"
 	"github.com/coltconsulting/click-dog/internal/queryfamily"
 )
 
@@ -261,6 +264,26 @@ func TestBuildQueryLogSQL_NormalizedColumns(t *testing.T) {
 	}
 }
 
+func TestQueryLogSQL_ClientIdentityColumns(t *testing.T) {
+	if want := strconv.Itoa(model.MaxHTTPUserAgentLength + utf8.UTFMax); httpUserAgentFetchBytes != want {
+		t.Fatalf("httpUserAgentFetchBytes = %s, want %s: a character crossing the exported limit must arrive whole", httpUserAgentFetchBytes, want)
+	}
+	// The whole expression is pinned: the guard and the part order are only
+	// otherwise checked against a real server, in the integration suite.
+	const want = "client_name, " +
+		"if(interface = 1 AND client_name != '' AND (client_version_major != 0 OR client_version_minor != 0 OR client_version_patch != 0), " +
+		"concat(toString(client_version_major), '.', toString(client_version_minor), '.', toString(client_version_patch)), " +
+		"'') AS client_version, " +
+		"left(http_user_agent, 260) AS http_user_agent_prefix, " +
+		"client_hostname,"
+	for _, template := range []string{queryLogSelectSQL, queryLogEnrichSelectSQL} {
+		got := strings.Join(strings.Fields(buildQueryLogSQLWithCapabilities(template, "system.query_log", true, true)), " ")
+		if !strings.Contains(got, want) {
+			t.Errorf("query-log SQL missing the client identity columns:\nwant: %s\n got: %s", want, got)
+		}
+	}
+}
+
 func TestQueryFamilyExactGroupsSQLTopKUsesRollupLimit(t *testing.T) {
 	want := fmt.Sprintf("topK(%d)", queryfamily.TopKLimit)
 	if got := strings.Count(queryFamilyExactGroupsSQL, want); got != 3 {
@@ -300,9 +323,10 @@ func TestExecuteQueryLogQueryScansNormalizedFields(t *testing.T) {
 	conn := &fakeConn{rows: newFakeRows([]any{
 		"qid-1", "QueryFinish", now, uint64(1500), "SELECT * FROM events WHERE id = 42",
 		uint64(987654321), "SELECT * FROM events WHERE id = ?",
-		"default", "clickhouse-go", "app-1", "10.0.0.1", "10.0.0.1",
+		"default", "default", "clickhouse-go", "2.30.0", "probe-agent/1.0", "app-1", "10.0.0.1", "10.0.0.1",
 		[]string{"default"}, []string{"default.events"}, int32(0),
 		uint64(100), uint64(200), uint64(0), uint64(0), uint64(10), uint64(20), uint64(300),
+		uint8(1),
 	})}
 	reader := &ClickHouseReader{
 		conn:               conn,
@@ -327,15 +351,20 @@ func TestExecuteQueryLogQueryScansNormalizedFields(t *testing.T) {
 	if logs[0].NormalizedQuery != "SELECT * FROM events WHERE id = ?" {
 		t.Errorf("NormalizedQuery = %q", logs[0].NormalizedQuery)
 	}
+	if logs[0].ClientVersion != "2.30.0" || logs[0].HTTPUserAgent != "probe-agent/1.0" || logs[0].ClientHostname != "app-1" {
+		t.Errorf("scanned client identity = (%q, %q, %q), want 2.30.0 / probe-agent/1.0 / app-1",
+			logs[0].ClientVersion, logs[0].HTTPUserAgent, logs[0].ClientHostname)
+	}
 }
 
 func TestExecuteQueryLogQueryFallbackScansCurrentColumns(t *testing.T) {
 	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC)
 	conn := &fakeConn{rows: newFakeRows([]any{
 		"qid-1", "QueryFinish", now, uint64(1500), "SELECT 1",
-		"default", "clickhouse-go", "app-1", "10.0.0.1", "10.0.0.1",
+		"default", "default", "clickhouse-go", "2.30.0", "probe-agent/1.0", "app-1", "10.0.0.1", "10.0.0.1",
 		[]string{"default"}, []string{"default.events"}, int32(0),
 		uint64(100), uint64(200), uint64(0), uint64(0), uint64(10), uint64(20), uint64(300),
+		uint8(1),
 	})}
 	reader := &ClickHouseReader{
 		conn:           conn,
@@ -366,9 +395,10 @@ func TestFetchQueryLogByQueryIDsScansNormalizedFields(t *testing.T) {
 	conn := &fakeConn{rows: newFakeRows([]any{
 		"qid-1", "QueryFinish", now, uint64(1500),
 		uint64(987654321), "SELECT * FROM events WHERE id = ?",
-		"default", "clickhouse-go", "app-1", "10.0.0.1", "10.0.0.1",
+		"default", "default", "clickhouse-go", "2.30.0", "probe-agent/1.0", "app-1", "10.0.0.1", "10.0.0.1",
 		[]string{"default"}, []string{"default.events"}, int32(0),
 		uint64(100), uint64(200), uint64(0), uint64(0), uint64(10), uint64(20), uint64(300),
+		"ch-1", int64(0), "", int64(0),
 	})}
 	reader := &ClickHouseReader{
 		conn:               conn,
@@ -378,18 +408,23 @@ func TestFetchQueryLogByQueryIDsScansNormalizedFields(t *testing.T) {
 	}
 	reader.setUserFilter(nil, nil)
 
-	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1)
+	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1, 0)
 	if err != nil {
 		t.Fatalf("FetchQueryLogByQueryIDs failed: %v", err)
 	}
 	if !strings.Contains(conn.lastQuery, "normalized_query_hash") || !strings.Contains(conn.lastQuery, "normalizeQuery(query) AS normalized_query") {
 		t.Errorf("enrichment query did not select normalized columns:\n%s", conn.lastQuery)
 	}
-	if got := logs["qid-1"].NormalizedQueryHash; got != 987654321 {
+	if got := logs["qid-1"][0].NormalizedQueryHash; got != 987654321 {
 		t.Errorf("NormalizedQueryHash = %d, want 987654321", got)
 	}
-	if got := logs["qid-1"].NormalizedQuery; got != "SELECT * FROM events WHERE id = ?" {
+	if got := logs["qid-1"][0].NormalizedQuery; got != "SELECT * FROM events WHERE id = ?" {
 		t.Errorf("NormalizedQuery = %q", got)
+	}
+	ql := logs["qid-1"][0]
+	if ql.ClientName != "clickhouse-go" || ql.ClientVersion != "2.30.0" || ql.HTTPUserAgent != "probe-agent/1.0" || ql.ClientHostname != "app-1" {
+		t.Errorf("scanned client identity = (%q, %q, %q, %q), want clickhouse-go / 2.30.0 / probe-agent/1.0 / app-1",
+			ql.ClientName, ql.ClientVersion, ql.HTTPUserAgent, ql.ClientHostname)
 	}
 }
 
@@ -397,9 +432,10 @@ func TestFetchQueryLogByQueryIDsFallbackScansCurrentColumns(t *testing.T) {
 	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC)
 	conn := &fakeConn{rows: newFakeRows([]any{
 		"qid-1", "QueryFinish", now, uint64(1500),
-		"default", "clickhouse-go", "app-1", "10.0.0.1", "10.0.0.1",
+		"default", "default", "clickhouse-go", "2.30.0", "probe-agent/1.0", "app-1", "10.0.0.1", "10.0.0.1",
 		[]string{"default"}, []string{"default.events"}, int32(0),
 		uint64(100), uint64(200), uint64(0), uint64(0), uint64(10), uint64(20), uint64(300),
+		"ch-1", int64(0), "", int64(0),
 	})}
 	reader := &ClickHouseReader{
 		conn:         conn,
@@ -408,14 +444,14 @@ func TestFetchQueryLogByQueryIDsFallbackScansCurrentColumns(t *testing.T) {
 	}
 	reader.setUserFilter(nil, nil)
 
-	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1)
+	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1, 0)
 	if err != nil {
 		t.Fatalf("FetchQueryLogByQueryIDs failed: %v", err)
 	}
 	if strings.Contains(conn.lastQuery, "normalized_query_hash") || strings.Contains(conn.lastQuery, "normalizeQuery(query)") {
 		t.Errorf("fallback enrichment query selected optional normalized columns:\n%s", conn.lastQuery)
 	}
-	ql := logs["qid-1"]
+	ql := logs["qid-1"][0]
 	if ql.NormalizedQueryHash != 0 || ql.NormalizedQuery != "" {
 		t.Errorf("fallback normalized fields = (%d, %q), want zero/empty", ql.NormalizedQueryHash, ql.NormalizedQuery)
 	}
@@ -514,13 +550,13 @@ func TestFetchQueryFamilyRollupsAggregatesExactGroupsBeforeRollup(t *testing.T) 
 		"GROUP BY normalized_query_hash",
 		"HAVING count() >= ?",
 		"ORDER BY execution_count DESC LIMIT ?",
-		"AND user IN ?",
+		"AND " + rowUserSQL + " IN ?",
 	} {
 		if !strings.Contains(conn.lastQuery, want) {
 			t.Errorf("family SQL missing %q:\n%s", want, conn.lastQuery)
 		}
 	}
-	if strings.Contains(conn.lastQuery, "query_id") {
+	if strings.Contains(strings.ReplaceAll(conn.lastQuery, "initial_query_id", ""), "query_id") {
 		t.Errorf("family aggregation should not select individual query_id values:\n%s", conn.lastQuery)
 	}
 	if len(conn.lastArgs) != 5 {

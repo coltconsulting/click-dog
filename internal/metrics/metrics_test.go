@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +102,9 @@ func TestMetrics_Handler(t *testing.T) {
 	m.RecordCycle(100, 20, 5, 200, nil)
 	m.RecordCycle(50, 10, 3, 150, io.ErrUnexpectedEOF)
 	m.RecordSkippedCycle(7)
+	m.RecordRemoteWorkWithheld(map[string]int{WithheldReasonRemoteWork: 40, WithheldReasonNoQueryRow: 2})
+	m.RecordRemoteWorkWithheld(map[string]int{WithheldReasonRemoteWork: 1})
+	m.RecordRemoteWorkWithheld(nil)
 	m.SetCircuitBreakerState("open")
 	m.SetBackoffInterval(60 * time.Second)
 
@@ -133,13 +137,15 @@ func TestMetrics_Handler(t *testing.T) {
 	}{
 		{"click_dog_spans_exported_total", "150"},
 		{"click_dog_spans_filtered_total", "30"},
+		{`click_dog_remote_work_spans_withheld_total{reason="remote_work"}`, "41"},
+		{`click_dog_remote_work_spans_withheld_total{reason="no_query_row"}`, "2"},
 		{"click_dog_spans_duplicates_total", "8"},
 		{`click_dog_cycle_results_total{result="success"}`, "1"},
 		{`click_dog_cycle_results_total{result="error"}`, "1"},
 		{`click_dog_cycle_results_total{result="skipped"}`, "1"},
-		{"click_dog_circuit_breaker_state", "2"}, // open = 2
+		{`click_dog_circuit_breaker_state{role="active"}`, "2"}, // open = 2
 		{"click_dog_leader", "1"},
-		{"click_dog_backoff_interval_seconds", "60.0"},
+		{`click_dog_backoff_interval_seconds{role="active"}`, "60.0"},
 		{"click_dog_last_cycle_duration_seconds", "0.007"},
 		{"click_dog_last_cycle_exported_spans", "0"},
 		{"click_dog_last_cycle_filtered_spans", "0"},
@@ -169,9 +175,11 @@ func TestMetrics_Handler(t *testing.T) {
 	// New metrics need HELP/TYPE too — operators import these into Datadog
 	// via OpenMetrics, which strips lines without the prefix.
 	for _, name := range []string{
+		"click_dog_remote_work_spans_withheld_total",
 		"click_dog_export_attempts_total",
 		"click_dog_export_accepted_total",
 		"click_dog_export_errors_total",
+		"click_dog_export_repaired_strings_total",
 		"click_dog_cycle_results_total",
 		"click_dog_leader",
 		"click_dog_last_cycle_duration_seconds",
@@ -229,11 +237,13 @@ func TestMetrics_RegisterObservers_ReadsState(t *testing.T) {
 	m := NewMetrics()
 	m.RecordCycle(9, 3, 1, 250, nil)
 	m.RecordSkippedCycle(12)
+	m.RecordRemoteWorkWithheld(map[string]int{WithheldReasonNoQueryRow: 5})
 	m.RecordExportResult(model.ExportResult{Sinks: []model.ExportSinkStatus{{
-		Name:     "otel",
-		Sent:     9,
-		Accepted: 7,
-		Error:    errors.New("partial"),
+		Name:            "otel",
+		Sent:            9,
+		Accepted:        7,
+		RepairedStrings: 2,
+		Error:           errors.New("partial"),
 	}}})
 	m.SetCircuitBreakerState("half_open")
 	m.SetBackoffInterval(45 * time.Second)
@@ -275,11 +285,19 @@ func TestMetrics_RegisterObservers_ReadsState(t *testing.T) {
 	if got := intDataPointValue(t, metricsByName, MetricSpansExported, nil); got != 9 {
 		t.Fatalf("spans_exported = %d, want 9", got)
 	}
+	for reason, want := range map[string]int64{WithheldReasonRemoteWork: 0, WithheldReasonNoQueryRow: 5} {
+		if got := intDataPointValue(t, metricsByName, MetricRemoteWorkSpansWithheld, map[string]string{"reason": reason}); got != want {
+			t.Fatalf("remote_work_spans_withheld{reason=%s} = %d, want %d", reason, got, want)
+		}
+	}
 	if got := intDataPointValue(t, metricsByName, MetricExportAttempts, map[string]string{"sink": "otel_0"}); got != 9 {
 		t.Fatalf("export_attempts{sink=otel_0} = %d, want 9", got)
 	}
 	if got := intDataPointValue(t, metricsByName, MetricExportErrors, map[string]string{"sink": "otel_0"}); got != 1 {
 		t.Fatalf("export_errors{sink=otel_0} = %d, want 1", got)
+	}
+	if got := intDataPointValue(t, metricsByName, MetricExportRepairedStrings, map[string]string{"sink": "otel_0"}); got != 2 {
+		t.Fatalf("export_repaired_strings{sink=otel_0} = %d, want 2", got)
 	}
 	if got := intDataPointValue(t, metricsByName, MetricCycleResults, map[string]string{"result": "success"}); got != 1 {
 		t.Fatalf("cycle_results{success} = %d, want 1", got)
@@ -287,7 +305,7 @@ func TestMetrics_RegisterObservers_ReadsState(t *testing.T) {
 	if got := intDataPointValue(t, metricsByName, MetricCycleResults, map[string]string{"result": "skipped"}); got != 1 {
 		t.Fatalf("cycle_results{skipped} = %d, want 1", got)
 	}
-	if got := intDataPointValue(t, metricsByName, MetricCircuitBreakerState, nil); got != 1 {
+	if got := intDataPointValue(t, metricsByName, MetricCircuitBreakerState, map[string]string{"role": "standby"}); got != 1 {
 		t.Fatalf("circuit_breaker_state = %d, want 1", got)
 	}
 	if got := intDataPointValue(t, metricsByName, MetricLeader, nil); got != 0 {
@@ -302,10 +320,10 @@ func TestMetrics_RegisterObservers_ReadsState(t *testing.T) {
 	if got := intDataPointValue(t, metricsByName, MetricTopologyWarning, map[string]string{"reason": TopologyReasonMultiInstance}); got != 0 {
 		t.Fatalf("topology_warning{multi_instance} = %d, want stable 0", got)
 	}
-	if got := floatDataPointValue(t, metricsByName, MetricBackoffIntervalSeconds, nil); got != 45 {
+	if got := floatDataPointValue(t, metricsByName, MetricBackoffIntervalSeconds, map[string]string{"role": "standby"}); got != 45 {
 		t.Fatalf("backoff_interval_seconds = %f, want 45", got)
 	}
-	if got := floatDataPointValue(t, metricsByName, MetricQueryLogEnrichmentMatchRatio, nil); got != 0.5 {
+	if got := floatDataPointValue(t, metricsByName, MetricQueryLogEnrichmentMatchRatio, map[string]string{"role": "standby"}); got != 0.5 {
 		t.Fatalf("query_log_enrichment_match_ratio = %f, want 0.5", got)
 	}
 	if got := intDataPointValue(t, metricsByName, MetricNormalizedQuerySupported, nil); got != 1 {
@@ -316,40 +334,137 @@ func TestMetrics_RegisterObservers_ReadsState(t *testing.T) {
 	}
 }
 
-func TestMetrics_RegisterObservers_LastSuccessRoleAttribute(t *testing.T) {
-	cases := []struct {
-		name      string
-		active    bool
-		wantRole  string
-		otherRole string
-	}{
-		{"active exporter", true, "active", "standby"},
-		{"leader-gated standby", false, "standby", "active"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			m := NewMetrics()
-			m.RecordCycle(1, 0, 0, 10, nil)
-			m.SetLeader(tc.active)
+// exportingOnlyGauges are the gauges that only an exporting instance updates. A
+// standby keeps reporting them at their last value, so each must say which role
+// the instance has: without the label, an idle standby's old values look like a
+// fault to anything that reads the worst value of all instances.
+var exportingOnlyGauges = []string{
+	MetricCircuitBreakerState,
+	MetricBackoffIntervalSeconds,
+	MetricLastSuccessTimestampSeconds,
+	MetricSpanLogLastPollTimestamp,
+	MetricSpanLogNewestRowAgeSeconds,
+	MetricSpanLogRowsLastCycle,
+	MetricQueryLogEnrichmentMatchRatio,
+	MetricSpansWithQueryIDRatio,
+}
 
-			reader := sdkmetric.NewManualReader()
-			provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
-			t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
-			if _, err := m.RegisterObservers(provider.Meter("click-dog-test"), ObserverConfig{}); err != nil {
-				t.Fatalf("RegisterObservers: %v", err)
+func TestMetrics_ExportingOnlyGaugesCarryRole(t *testing.T) {
+	var labeled []string
+	for _, d := range CanonicalDescriptors() {
+		if slices.Contains(d.Labels, "role") {
+			labeled = append(labeled, d.Key)
+		}
+	}
+	slices.Sort(labeled)
+	want := slices.Sorted(slices.Values(exportingOnlyGauges))
+	if !slices.Equal(labeled, want) {
+		t.Errorf("descriptors with a role label = %v, want %v", labeled, want)
+	}
+
+	m := NewMetrics()
+	m.RecordCycle(1, 0, 0, 10, nil)
+	m.RecordSpanLogPoll(1, time.Now())
+	m.RecordQueryLogEnrichmentCycle(1, 1, nil)
+	m.RecordSpansWithQueryIDRatio(1, 1)
+
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	if _, err := m.RegisterObservers(provider.Meter("click-dog-test"), ObserverConfig{}); err != nil {
+		t.Fatalf("RegisterObservers: %v", err)
+	}
+
+	// The instance is demoted, then promoted again. Each time, only the series
+	// for its present role may be reported.
+	for _, step := range []struct {
+		active bool
+		role   string
+	}{{true, "active"}, {false, "standby"}, {true, "active"}} {
+		m.SetLeader(step.active)
+
+		output := renderBody(t, m)
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(context.Background(), &rm); err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		metricsByName := flattenOTLPMetrics(rm)
+
+		for _, key := range exportingOnlyGauges {
+			name := PrometheusName(mustDescriptor(key))
+			var series []string
+			for _, line := range strings.Split(output, "\n") {
+				if rest, ok := strings.CutPrefix(line, name); ok {
+					series = append(series, strings.Fields(rest)[0])
+				}
+			}
+			if wantSeries := []string{`{role="` + step.role + `"}`}; !slices.Equal(series, wantSeries) {
+				t.Errorf("%s: scrape series of %s = %v, want %v", step.role, name, series, wantSeries)
 			}
 
-			var rm metricdata.ResourceMetrics
-			if err := reader.Collect(context.Background(), &rm); err != nil {
-				t.Fatalf("Collect: %v", err)
+			if roles := otlpPointRoles(t, metricsByName["click_dog."+key]); !slices.Equal(roles, []string{step.role}) {
+				t.Errorf("%s: OTLP roles of %s = %v, want only %s", step.role, key, roles, step.role)
 			}
-			metricsByName := flattenOTLPMetrics(rm)
-			if got := intDataPointValue(t, metricsByName, MetricLastSuccessTimestampSeconds, map[string]string{"role": tc.wantRole}); got <= 0 {
-				t.Fatalf("last_success_timestamp_seconds{role=%s} = %d, want >0", tc.wantRole, got)
-			}
-			assertNoIntDataPoint(t, metricsByName, MetricLastSuccessTimestampSeconds, map[string]string{"role": tc.otherRole})
-		})
+		}
 	}
+}
+
+// otlpPointRoles returns the role attribute of each point of a gauge, or "" for
+// a point without one.
+func otlpPointRoles(t *testing.T, metric metricdata.Metrics) []string {
+	t.Helper()
+	var roles []string
+	add := func(set attribute.Set) {
+		role, _ := set.Value("role")
+		roles = append(roles, role.AsString())
+	}
+	switch data := metric.Data.(type) {
+	case metricdata.Gauge[int64]:
+		for _, point := range data.DataPoints {
+			add(point.Attributes)
+		}
+	case metricdata.Gauge[float64]:
+		for _, point := range data.DataPoints {
+			add(point.Attributes)
+		}
+	default:
+		t.Fatalf("metric %q data type = %T, want a gauge", metric.Name, metric.Data)
+	}
+	return roles
+}
+
+// The match ratio has no value until a query_log lookup succeeds. An instance
+// with enrichment off, or a standby that never led, would otherwise report that
+// none of its queries were found.
+func TestMetrics_MatchRatioAbsentUntilLookupSucceeds(t *testing.T) {
+	m := NewMetrics()
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = provider.Shutdown(context.Background()) })
+	if _, err := m.RegisterObservers(provider.Meter("click-dog-test"), ObserverConfig{}); err != nil {
+		t.Fatalf("RegisterObservers: %v", err)
+	}
+	check := func(step string, want bool) {
+		t.Helper()
+		name := PrometheusName(mustDescriptor(MetricQueryLogEnrichmentMatchRatio))
+		if got := strings.Contains(renderBody(t, m), "\n"+name+"{"); got != want {
+			t.Errorf("%s: scrape has a match ratio = %v, want %v", step, got, want)
+		}
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(context.Background(), &rm); err != nil {
+			t.Fatalf("Collect: %v", err)
+		}
+		metric, ok := flattenOTLPMetrics(rm)["click_dog."+MetricQueryLogEnrichmentMatchRatio]
+		if got := ok && len(otlpPointRoles(t, metric)) > 0; got != want {
+			t.Errorf("%s: OTLP has a match ratio = %v, want %v", step, got, want)
+		}
+	}
+
+	check("before any lookup", false)
+	m.RecordQueryLogEnrichmentCycle(0, 4, errors.New("query_log unavailable"))
+	check("after a failed lookup", false)
+	m.RecordQueryLogEnrichmentCycle(0, 4, nil)
+	check("after a lookup that found nothing", true)
 }
 
 func TestMetrics_RegisterObservers_LastSuccessAbsentUntilSuccess(t *testing.T) {
@@ -381,12 +496,12 @@ func TestMetrics_RecordExportResult(t *testing.T) {
 	boom := errors.New("boom")
 
 	m.RecordExportResult(model.ExportResult{Sinks: []model.ExportSinkStatus{
-		{Name: "otel", Sent: 3, Accepted: 3},
+		{Name: "otel", Sent: 3, Accepted: 3, RepairedStrings: 2},
 		{Name: "splunk_hec", Sent: 3, Accepted: 1, Error: boom},
 		{Name: "quote\"slash\\", Sent: 1, Accepted: 1},
 	}})
 	m.RecordExportResult(model.ExportResult{Sinks: []model.ExportSinkStatus{
-		{Name: "otel", Sent: 2, Accepted: 2},
+		{Name: "otel", Sent: 2, Accepted: 2, RepairedStrings: 1},
 		{Name: "", Sent: 1, Accepted: 0, Error: boom},
 	}})
 
@@ -399,6 +514,8 @@ func TestMetrics_RecordExportResult(t *testing.T) {
 		`click_dog_export_attempts_total{sink="otel"} 5`,
 		`click_dog_export_accepted_total{sink="otel"} 5`,
 		`click_dog_export_errors_total{sink="otel"} 0`,
+		`click_dog_export_repaired_strings_total{sink="otel"} 3`,
+		`click_dog_export_repaired_strings_total{sink="splunk_hec"} 0`,
 		`click_dog_export_attempts_total{sink="splunk_hec"} 3`,
 		`click_dog_export_accepted_total{sink="splunk_hec"} 1`,
 		`click_dog_export_errors_total{sink="splunk_hec"} 1`,
@@ -486,32 +603,6 @@ func TestMetrics_LastCycleGaugesFollowLatest(t *testing.T) {
 	}
 	if snap.LastCycle.Err == "" {
 		t.Error("error cycle should populate LastCycle.Err")
-	}
-}
-
-func TestMetrics_HealthEndpoint(t *testing.T) {
-	m := NewMetrics()
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/metrics", m.Handler())
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok"}`))
-	})
-
-	req := httptest.NewRequest("GET", "/health", nil)
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-
-	resp := w.Result()
-	body, _ := io.ReadAll(resp.Body)
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("health status = %d, want 200", resp.StatusCode)
-	}
-	if string(body) != `{"status":"ok"}` {
-		t.Errorf("health body = %q, want ok", string(body))
 	}
 }
 
@@ -907,10 +998,10 @@ func TestMetrics_CircuitBreakerStateValues(t *testing.T) {
 		state    string
 		expected string
 	}{
-		{"closed", "click_dog_circuit_breaker_state 0"},
-		{"half_open", "click_dog_circuit_breaker_state 1"},
-		{"half-open", "click_dog_circuit_breaker_state 1"},
-		{"open", "click_dog_circuit_breaker_state 2"},
+		{"closed", `click_dog_circuit_breaker_state{role="active"} 0`},
+		{"half_open", `click_dog_circuit_breaker_state{role="active"} 1`},
+		{"half-open", `click_dog_circuit_breaker_state{role="active"} 1`},
+		{"open", `click_dog_circuit_breaker_state{role="active"} 2`},
 	}
 
 	for _, tt := range tests {
@@ -1018,30 +1109,6 @@ func intDataPointValue(t *testing.T, metricsByName map[string]metricdata.Metrics
 	return 0
 }
 
-func assertNoIntDataPoint(t *testing.T, metricsByName map[string]metricdata.Metrics, key string, attrs map[string]string) {
-	t.Helper()
-	metric, ok := metricsByName["click_dog."+key]
-	if !ok {
-		return
-	}
-	switch data := metric.Data.(type) {
-	case metricdata.Sum[int64]:
-		for _, point := range data.DataPoints {
-			if pointMatchesAttrs(point.Attributes, attrs) {
-				t.Fatalf("metric %s unexpectedly had attrs %+v with value %d", key, attrs, point.Value)
-			}
-		}
-	case metricdata.Gauge[int64]:
-		for _, point := range data.DataPoints {
-			if pointMatchesAttrs(point.Attributes, attrs) {
-				t.Fatalf("metric %s unexpectedly had attrs %+v with value %d", key, attrs, point.Value)
-			}
-		}
-	default:
-		t.Fatalf("metric %s data type = %T, want int64 sum or gauge", key, data)
-	}
-}
-
 func floatDataPointValue(t *testing.T, metricsByName map[string]metricdata.Metrics, key string, attrs map[string]string) float64 {
 	t.Helper()
 	metric, ok := metricsByName["click_dog."+key]
@@ -1125,9 +1192,9 @@ func TestMetrics_RecordSpanLogPoll_Render(t *testing.T) {
 	// as "no observation yet").
 	output := renderBody(t, m)
 	for _, want := range []string{
-		"click_dog_span_log_last_poll_timestamp_seconds 0\n",
-		"click_dog_span_log_newest_row_age_seconds 0\n",
-		"click_dog_span_log_rows_last_cycle 0\n",
+		"click_dog_span_log_last_poll_timestamp_seconds{role=\"active\"} 0\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 0\n",
+		"click_dog_span_log_rows_last_cycle{role=\"active\"} 0\n",
 		"# HELP click_dog_span_log_last_poll_timestamp_seconds",
 		"# TYPE click_dog_span_log_last_poll_timestamp_seconds gauge",
 		"# HELP click_dog_span_log_newest_row_age_seconds",
@@ -1144,7 +1211,7 @@ func TestMetrics_RecordSpanLogPoll_Render(t *testing.T) {
 	m.RecordSpanLogPoll(42, time.Now().Add(-30*time.Second))
 	output = renderBody(t, m)
 
-	if !strings.Contains(output, "click_dog_span_log_rows_last_cycle 42\n") {
+	if !strings.Contains(output, "click_dog_span_log_rows_last_cycle{role=\"active\"} 42\n") {
 		t.Errorf("rows_last_cycle line missing or wrong, output:\n%s", output)
 	}
 
@@ -1153,12 +1220,12 @@ func TestMetrics_RecordSpanLogPoll_Render(t *testing.T) {
 	// loaded CI runner doesn't flap. String scanning keeps the test
 	// simple and obviously correct.
 	for _, want := range []string{
-		"click_dog_span_log_newest_row_age_seconds 28\n",
-		"click_dog_span_log_newest_row_age_seconds 29\n",
-		"click_dog_span_log_newest_row_age_seconds 30\n",
-		"click_dog_span_log_newest_row_age_seconds 31\n",
-		"click_dog_span_log_newest_row_age_seconds 32\n",
-		"click_dog_span_log_newest_row_age_seconds 33\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 28\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 29\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 30\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 31\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 32\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 33\n",
 	} {
 		if strings.Contains(output, want) {
 			return
@@ -1214,7 +1281,7 @@ func TestMetrics_RecordQueryLogEnrichmentCycle(t *testing.T) {
 		"click_dog_query_log_enrichment_attempts_total 2\n",
 		"click_dog_query_log_enrichment_successes_total 1\n",
 		"click_dog_query_log_enrichment_failures_total 1\n",
-		"click_dog_query_log_enrichment_match_ratio 0.7500\n",
+		"click_dog_query_log_enrichment_match_ratio{role=\"active\"} 0.7500\n",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("expected %q in output, got:\n%s", want, output)
@@ -1247,7 +1314,7 @@ func TestMetrics_RecordSpansWithQueryIDRatio(t *testing.T) {
 	// New observation overwrites.
 	m.RecordSpansWithQueryIDRatio(2, 5) // 0.4
 	output := renderBody(t, m)
-	if !strings.Contains(output, "click_dog_spans_with_query_id_ratio 0.4000\n") {
+	if !strings.Contains(output, "click_dog_spans_with_query_id_ratio{role=\"active\"} 0.4000\n") {
 		t.Errorf("expected ratio=0.4000, output:\n%s", output)
 	}
 }

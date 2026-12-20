@@ -30,6 +30,8 @@ type otlpSnapshot struct {
 	spansFiltered int64
 	spansDupes    int64
 
+	remoteWorkWithheld map[string]int64
+
 	exportSinks map[string]exportSinkCounters
 
 	cyclesSuccess int64
@@ -151,6 +153,9 @@ func (m *Metrics) observeOTLP(observer otelmetric.Observer, instruments otlpInst
 
 	observer.ObserveInt64(instruments.counters[MetricSpansExported], s.spansExported)
 	observer.ObserveInt64(instruments.counters[MetricSpansFiltered], s.spansFiltered)
+	for _, reason := range KnownWithheldReasons {
+		observer.ObserveInt64(instruments.counters[MetricRemoteWorkSpansWithheld], s.remoteWorkWithheld[reason], otelmetric.WithAttributes(attribute.String("reason", reason)))
+	}
 	observer.ObserveInt64(instruments.counters[MetricSpansDuplicates], s.spansDupes)
 
 	for _, sink := range sortedExportSinkNames(s.exportSinks) {
@@ -159,13 +164,15 @@ func (m *Metrics) observeOTLP(observer otelmetric.Observer, instruments otlpInst
 		observer.ObserveInt64(instruments.counters[MetricExportAttempts], c.sent, attrs)
 		observer.ObserveInt64(instruments.counters[MetricExportAccepted], c.accepted, attrs)
 		observer.ObserveInt64(instruments.counters[MetricExportErrors], c.errors, attrs)
+		observer.ObserveInt64(instruments.counters[MetricExportRepairedStrings], c.repaired, attrs)
 	}
 
 	observer.ObserveInt64(instruments.counters[MetricCycleResults], s.cyclesSuccess, otelmetric.WithAttributes(attribute.String("result", string(cycleResultSuccess))))
 	observer.ObserveInt64(instruments.counters[MetricCycleResults], s.cyclesError, otelmetric.WithAttributes(attribute.String("result", string(cycleResultError))))
 	observer.ObserveInt64(instruments.counters[MetricCycleResults], s.cyclesSkipped, otelmetric.WithAttributes(attribute.String("result", string(cycleResultSkipped))))
 
-	observer.ObserveInt64(instruments.intGauges[MetricCircuitBreakerState], int64(circuitBreakerStateValue(s.circuitBreakerState)))
+	role := otelmetric.WithAttributes(attribute.String("role", roleLabelValue(s.leader)))
+	observer.ObserveInt64(instruments.intGauges[MetricCircuitBreakerState], int64(circuitBreakerStateValue(s.circuitBreakerState)), role)
 	observer.ObserveInt64(instruments.intGauges[MetricLeader], int64(s.leader))
 	for _, reason := range KnownTopologyReasons {
 		v := int64(0)
@@ -175,19 +182,11 @@ func (m *Metrics) observeOTLP(observer otelmetric.Observer, instruments otlpInst
 		observer.ObserveInt64(instruments.intGauges[MetricTopologyWarning], v, otelmetric.WithAttributes(attribute.String("reason", reason)))
 	}
 
-	observer.ObserveFloat64(instruments.floatGauges[MetricBackoffIntervalSeconds], s.backoffIntervalSecs)
-	// Unlike Prometheus compatibility output, OTLP intentionally omits this
-	// point until a success exists so fresh starts do not look like 1970.
+	observer.ObserveFloat64(instruments.floatGauges[MetricBackoffIntervalSeconds], s.backoffIntervalSecs, role)
+	// Unlike the Prometheus scrape output, OTLP omits this point until a
+	// success exists so fresh starts do not look like 1970.
 	if s.lastSuccessUnix > 0 {
-		role := "active"
-		if s.leader == 0 {
-			role = "standby"
-		}
-		observer.ObserveInt64(
-			instruments.intGauges[MetricLastSuccessTimestampSeconds],
-			s.lastSuccessUnix,
-			otelmetric.WithAttributes(attribute.String("role", role)),
-		)
+		observer.ObserveInt64(instruments.intGauges[MetricLastSuccessTimestampSeconds], s.lastSuccessUnix, role)
 	}
 	observer.ObserveFloat64(instruments.floatGauges[MetricUptimeSeconds], now.Sub(s.upSince).Seconds())
 	observer.ObserveFloat64(instruments.floatGauges[MetricLastCycleDurationSeconds], float64(s.lastCycle.DurationMs)/1000.0)
@@ -195,15 +194,19 @@ func (m *Metrics) observeOTLP(observer otelmetric.Observer, instruments otlpInst
 	observer.ObserveInt64(instruments.intGauges[MetricLastCycleFilteredSpans], int64(s.lastCycle.Filtered))
 	observer.ObserveInt64(instruments.intGauges[MetricLastCycleDuplicateSpans], int64(s.lastCycle.Duplicates))
 
-	observer.ObserveInt64(instruments.intGauges[MetricSpanLogLastPollTimestamp], s.spanLogLastPollUnix)
-	observer.ObserveFloat64(instruments.floatGauges[MetricSpanLogNewestRowAgeSeconds], newestRowAgeSeconds(s.spanLogNewestRowTimeUnix, now))
-	observer.ObserveInt64(instruments.intGauges[MetricSpanLogRowsLastCycle], s.spanLogRowsLastCycle)
+	observer.ObserveInt64(instruments.intGauges[MetricSpanLogLastPollTimestamp], s.spanLogLastPollUnix, role)
+	observer.ObserveFloat64(instruments.floatGauges[MetricSpanLogNewestRowAgeSeconds], newestRowAgeSeconds(s.spanLogNewestRowTimeUnix, now), role)
+	observer.ObserveInt64(instruments.intGauges[MetricSpanLogRowsLastCycle], s.spanLogRowsLastCycle, role)
 
 	observer.ObserveInt64(instruments.counters[MetricQueryLogEnrichmentAttempts], s.queryLogEnrichAttempts)
 	observer.ObserveInt64(instruments.counters[MetricQueryLogEnrichmentSuccesses], s.queryLogEnrichSuccesses)
 	observer.ObserveInt64(instruments.counters[MetricQueryLogEnrichmentFailures], s.queryLogEnrichFailures)
-	observer.ObserveFloat64(instruments.floatGauges[MetricQueryLogEnrichmentMatchRatio], s.queryLogEnrichMatchRatio)
-	observer.ObserveFloat64(instruments.floatGauges[MetricSpansWithQueryIDRatio], s.spansWithQueryIDRatio)
+	// No point until a lookup succeeds: 0 would read as "no query was found" on
+	// an instance that never looks any up.
+	if s.queryLogEnrichSuccesses > 0 {
+		observer.ObserveFloat64(instruments.floatGauges[MetricQueryLogEnrichmentMatchRatio], s.queryLogEnrichMatchRatio, role)
+	}
+	observer.ObserveFloat64(instruments.floatGauges[MetricSpansWithQueryIDRatio], s.spansWithQueryIDRatio, role)
 	observer.ObserveInt64(instruments.intGauges[MetricNormalizedQuerySupported], int64(s.normalizedQuerySupported))
 	observer.ObserveInt64(instruments.intGauges[MetricQueryOperationSupported], int64(s.queryOperationSupported))
 }
@@ -216,6 +219,10 @@ func (m *Metrics) otlpSnapshot() otlpSnapshot {
 	for k, v := range m.exportSinks {
 		exportSinks[k] = v
 	}
+	remoteWorkWithheld := make(map[string]int64, len(m.remoteWorkWithheld))
+	for k, v := range m.remoteWorkWithheld {
+		remoteWorkWithheld[k] = v
+	}
 	topologyWarnings := make(map[string]bool, len(m.topologyWarnings))
 	for k, v := range m.topologyWarnings {
 		topologyWarnings[k] = v
@@ -225,6 +232,7 @@ func (m *Metrics) otlpSnapshot() otlpSnapshot {
 		spansExported:            m.spansExported,
 		spansFiltered:            m.spansFiltered,
 		spansDupes:               m.spansDupes,
+		remoteWorkWithheld:       remoteWorkWithheld,
 		exportSinks:              exportSinks,
 		cyclesSuccess:            m.cyclesSuccess,
 		cyclesError:              m.cyclesError,

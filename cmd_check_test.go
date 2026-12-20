@@ -120,7 +120,7 @@ func TestPrintReadinessChecks_PassHidesRemedy(t *testing.T) {
 }
 
 func TestCertHostnameHint(t *testing.T) {
-	const host = "fsnpch201"
+	const host = "ch-node-1"
 	tests := []struct {
 		name    string
 		err     error
@@ -128,7 +128,7 @@ func TestCertHostnameHint(t *testing.T) {
 	}{
 		{
 			name:    "wrapped x509 hostname mismatch (string)",
-			err:     errors.New("failed to ping ClickHouse: tls: failed to verify certificate: x509: certificate is valid for fsnpch201.day8.com.au, voz-clickhouse-3.day8.com.au, not fsnpch201"),
+			err:     errors.New("failed to ping ClickHouse: tls: failed to verify certificate: x509: certificate is valid for ch-node-1.example.com, ch-node-2.example.com, not ch-node-1"),
 			wantHit: true,
 		},
 		{
@@ -155,6 +155,67 @@ func TestCertHostnameHint(t *testing.T) {
 			}
 			if tt.wantHit && !strings.Contains(got, host) {
 				t.Errorf("hint should name the configured host %q: %q", host, got)
+			}
+		})
+	}
+}
+
+func TestQueryLogNeeded(t *testing.T) {
+	off := false
+	tests := []struct {
+		name   string
+		mutate func(*config.Config)
+		want   bool
+	}{
+		{"enrichment on by default", func(c *config.Config) {}, true},
+		{"enrichment off, no filters", func(c *config.Config) { c.Monitor.EnrichFromQueryLog = &off }, false},
+		{"whitelist_users", func(c *config.Config) {
+			c.Monitor.EnrichFromQueryLog = &off
+			c.Filters.WhitelistUsers = []string{"app"}
+		}, true},
+		{"blacklist_users", func(c *config.Config) {
+			c.Monitor.EnrichFromQueryLog = &off
+			c.Filters.BlacklistUsers = []string{"backup"}
+		}, true},
+		{"whitelist_ips", func(c *config.Config) {
+			c.Monitor.EnrichFromQueryLog = &off
+			c.Filters.WhitelistIPs = []string{"10.0.0.0/8"}
+		}, true},
+		{"blacklist_queries", func(c *config.Config) {
+			c.Monitor.EnrichFromQueryLog = &off
+			c.Filters.BlacklistQueries = []string{"secret"}
+		}, true},
+	}
+	for _, tt := range tests {
+		cfg := &config.Config{}
+		tt.mutate(cfg)
+		if got := queryLogNeeded(cfg); got != tt.want {
+			t.Errorf("%s: queryLogNeeded = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestReadinessOptions pins that each blacklist reaches the remote work check,
+// which is silent without them.
+func TestReadinessOptions(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		filters      config.FiltersConfig
+		query, user  bool
+		needQueryLog bool
+	}{
+		{name: "none"},
+		{name: "blacklist_queries", filters: config.FiltersConfig{BlacklistQueries: []string{"x"}}, query: true, needQueryLog: true},
+		{name: "blacklist_users", filters: config.FiltersConfig{BlacklistUsers: []string{"x"}}, user: true, needQueryLog: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			enrich := false
+			got := readinessOptions(&config.Config{Filters: tt.filters, Monitor: config.MonitorConfig{MinTraceDurationMs: 7, EnrichFromQueryLog: &enrich}}, time.Hour)
+			want := clickhouse.ReadinessOptions{
+				Lookback: time.Hour, MinTraceDurationMs: 7, EnrichmentNeeded: tt.needQueryLog, QueryBlacklist: tt.query, UserBlacklist: tt.user,
+			}
+			if got != want {
+				t.Errorf("readinessOptions = %+v, want %+v", got, want)
 			}
 		})
 	}
