@@ -118,10 +118,29 @@ type QueryLogSummary struct {
 // FamilySummary is the `similar` fan-out: the query-family rollup that contains
 // the selected normalized query hash. FamilyID and member hashes are the
 // deterministic rollup identity; RepresentativeQuery is the bounded normalized
-// preview for the family. When rollups are unsupported, or the selected query
-// has no normalized hash, the command emits a warning and leaves Family nil.
+// preview for the family, and Stats is the family's activity in the window.
+// When rollups are unsupported, or the selected query has no normalized hash,
+// the command emits a warning and leaves Family nil.
 type FamilySummary struct {
-	FamilyID            string   `json:"family_id,omitempty"`
-	RepresentativeQuery string   `json:"representative_query,omitempty"`
-	MemberHashes        []string `json:"member_hashes,omitempty"`
+	FamilyID            string              `json:"family_id,omitempty"`
+	RepresentativeQuery string              `json:"representative_query,omitempty"`
+	MemberHashes        []string            `json:"member_hashes,omitempty"`
+	Stats               *FamilyStatsSummary `json:"stats,omitempty"`
+}
+
+// FamilyStatsSummary is the family's activity in the report window, copied
+// from its query-family rollup. It holds numbers and times only, with no
+// users, clients, tables, or exception text, so redaction does not touch it.
+type FamilyStatsSummary struct {
+	ExecutionCount  uint64    `json:"execution_count"`
+	SuccessfulCount uint64    `json:"successful_count"`
+	FailedCount     uint64    `json:"failed_count"`
+	FailureRate     float64   `json:"failure_rate"`
+	P95DurationMs   float64   `json:"p95_duration_ms"`
+	P99DurationMs   float64   `json:"p99_duration_ms"`
+	MaxMemoryUsage  uint64    `json:"max_memory_usage"`
+	P95ReadRows     float64   `json:"p95_read_rows"`
+	P95ReadBytes    float64   `json:"p95_read_bytes"`
+	FirstSeen       time.Time `json:"first_seen"`
+	LastSeen        time.Time `json:"last_seen"`
 }

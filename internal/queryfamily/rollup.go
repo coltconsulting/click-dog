@@ -177,16 +177,20 @@ type familyBuilder struct {
 	reasons []model.QueryFamilyMergeReason
 }
 
+// EffectivePreviewLength is the preview length a read uses for a requested one:
+// the default for zero or less, and at most the maximum.
+func EffectivePreviewLength(length int) int {
+	if length <= 0 {
+		return DefaultMaxPreviewLength
+	}
+	return min(length, MaxPreviewLength)
+}
+
 func normalizeOptions(opts Options) Options {
 	if opts.SimilarityThreshold <= 0 || opts.SimilarityThreshold > 1 {
 		opts.SimilarityThreshold = DefaultSimilarityThreshold
 	}
-	if opts.MaxPreviewLength <= 0 {
-		opts.MaxPreviewLength = DefaultMaxPreviewLength
-	}
-	if opts.MaxPreviewLength > MaxPreviewLength {
-		opts.MaxPreviewLength = MaxPreviewLength
-	}
+	opts.MaxPreviewLength = EffectivePreviewLength(opts.MaxPreviewLength)
 	return opts
 }
 

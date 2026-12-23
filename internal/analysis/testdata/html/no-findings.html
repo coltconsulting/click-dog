@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; script-src &#39;sha256-ZjU9rSxotvpI3A1Db0JE1bD5Pl7GlXlmBMJx/yffWpo=&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Query analysis: prod_cluster, 2026-09-12 06:40 to 07:40 UTC</title>
+<style>:root {
+  color-scheme: light dark;
+  --bg: #f7f5f1;
+  --surface: #ffffff;
+  --surface-2: #f1ede6;
+  --ink: #1c1813;
+  --ink-2: #5a544a;
+  --muted: #746d61;
+  --hair: #e4dfd6;
+  --axis: #a39c8f;
+  --accent: #965500;
+  --focus: #2e77e5;
+  --track: #dfe9f8;
+  --peer: #b8b2a7;
+  --rest: #d5d0c7;
+  --crit: #d03b3b;
+  --crit-text: #b52a2a;
+  --crit-bg: rgba(208, 59, 59, 0.08);
+  --warn: #fab219;
+  --warn-text: #8a5a00;
+  --warn-bg: rgba(250, 178, 25, 0.16);
+  --good: #0ca30c;
+  --good-text: #006300;
+  --info-bg: rgba(90, 84, 74, 0.08);
+  --band: rgba(28, 24, 19, 0.045);
+  --tip-bg: #1c1813;
+  --tip-ink: #f7f5f1;
+  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0a0b0d;
+    --surface: #101217;
+    --surface-2: #161a21;
+    --ink: #e9ebee;
+    --ink-2: #a3aab5;
+    --muted: #868d99;
+    --hair: #23272f;
+    --axis: #7b8494;
+    --accent: #f2960c;
+    --focus: #3987e5;
+    --track: #1c2c44;
+    --peer: #5b6473;
+    --rest: #363d49;
+    --crit: #e04848;
+    --crit-text: #f07a7a;
+    --crit-bg: rgba(208, 59, 59, 0.16);
+    --warn-text: #fab219;
+    --warn-bg: rgba(250, 178, 25, 0.14);
+    --good-text: #35c035;
+    --info-bg: rgba(154, 161, 173, 0.12);
+    --band: rgba(233, 235, 238, 0.05);
+    --tip-bg: #e9ebee;
+    --tip-ink: #0a0b0d;
+  }
+}
+
+* { box-sizing: border-box; }
+html { scroll-padding-top: 16px; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); }
+a { color: var(--accent); }
+code, .mono { font-family: var(--mono); font-size: 12.5px; }
+h1, h2, h3, p, dl, dd { margin: 0; }
+h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+h2 { font-size: 17px; font-weight: 600; }
+h3 { font-size: 15px; font-weight: 600; line-height: 1.35; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:target { outline: 2px solid var(--focus); outline-offset: -2px; }
+.page { max-width: 1240px; margin: 0 auto; padding: 0 28px 48px; }
+
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 18px 0 14px; border-bottom: 1px solid var(--hair); }
+.brand { display: flex; align-items: baseline; gap: 10px; }
+.brand b { font-size: 16px; }
+.brand span { color: var(--ink-2); }
+.topbar nav { display: flex; flex-wrap: wrap; gap: 4px; }
+.topbar nav a { color: var(--ink-2); text-decoration: none; font-weight: 500; font-size: 13px; padding: 6px 10px; border-radius: 6px; }
+.topbar nav a:hover { background: var(--surface-2); color: var(--ink); }
+
+.report-head { padding: 26px 0 8px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 20px 40px; align-items: end; }
+.report-head p { color: var(--ink-2); margin-top: 4px; max-width: 60ch; }
+.meta { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 18px; font-size: 12.5px; max-width: 470px; }
+.meta dt { color: var(--muted); }
+.meta dd { overflow-wrap: anywhere; }
+.meta .mono { font-size: 12px; }
+
+.notices { margin: 18px 0 0; padding: 12px 16px 12px 34px; background: var(--warn-bg); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
+
+section { margin-top: 40px; }
+.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 24px; flex-wrap: wrap; margin-bottom: 14px; }
+.section-head p { color: var(--ink-2); max-width: 72ch; }
+.card { background: var(--surface); border: 1px solid var(--hair); border-radius: 8px; }
+.empty { padding: 22px 18px; color: var(--ink-2); }
+
+.coverage { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--hair); overflow: hidden; }
+.coverage > div { background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.label { color: var(--ink-2); font-size: 12.5px; }
+.value { font-weight: 600; font-size: 20px; line-height: 1.15; }
+.value small { font-weight: 400; font-size: 13px; color: var(--muted); margin-left: 4px; }
+.note { color: var(--muted); font-size: 12px; }
+.ok { color: var(--good-text); }
+.ok::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin: 0 7px 2px 0; }
+.bad { color: var(--warn-text); }
+
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 40px; }
+.tile { padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.tile .value { font-size: 30px; }
+.tile.hot { border-color: var(--crit); box-shadow: inset 0 0 0 1px var(--crit); }
+
+.sev { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 2px 8px 2px 6px; border-radius: 999px; white-space: nowrap; text-decoration: none; }
+.sev svg { width: 10px; height: 10px; flex: none; }
+.sev.crit { color: var(--crit-text); background: var(--crit-bg); }
+.sev.warn { color: var(--warn-text); background: var(--warn-bg); }
+.sev.info { color: var(--ink-2); background: var(--info-bg); }
+
+.chart { padding: 18px 18px 14px; }
+.chart > p { color: var(--ink-2); font-size: 13px; max-width: 80ch; }
+.scroll { overflow-x: auto; }
+.strip { width: 100%; min-width: 760px; height: auto; display: block; margin-top: 8px; }
+.strip text { fill: var(--muted); font: 11px var(--sans); }
+.strip .rowlabel { fill: var(--ink); font-size: 12.5px; font-weight: 500; }
+.strip .medlabel { fill: var(--ink); font-weight: 600; }
+.strip .name { fill: var(--ink); font-family: var(--mono); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; }
+.strip .grid { stroke: var(--hair); }
+.strip .median { stroke: var(--ink); stroke-width: 1.5; }
+.strip .thr { stroke: var(--axis); }
+.strip .band { fill: var(--band); }
+.peer, .hollow { stroke: var(--surface); stroke-width: 1.5; fill: var(--peer); }
+.hollow { stroke: var(--ink-2); fill: var(--surface); }
+.unjudged { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.warning { stroke: var(--warn-text); stroke-width: 1.5; fill: var(--warn); }
+.critical { stroke: var(--surface); stroke-width: 1; fill: var(--crit); }
+[data-tip]:hover, .strip [tabindex]:focus { stroke: var(--focus); outline: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--ink-2); margin-top: 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend svg { width: 14px; height: 14px; flex: none; }
+
+.findings { display: grid; gap: 12px; }
+.finding { padding: 16px 18px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px 28px; }
+.finding.crit { border-color: var(--crit); }
+.finding header { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.finding header > :last-child { margin-left: auto; color: var(--ink-2); }
+.finding h3 { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.finding .body { display: flex; flex-direction: column; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.query { font: 12px/1.5 var(--mono); color: var(--ink-2); background: var(--surface-2); border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 170px; overflow-y: auto; }
+.rec, .drill { color: var(--ink-2); font-size: 13px; }
+.rec b { color: var(--ink); font-weight: 600; }
+.rec code, .drill code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; color: var(--ink); overflow-wrap: anywhere; }
+.drill code { display: block; margin-top: 4px; padding: 6px 10px; }
+
+.evidence { display: flex; flex-direction: column; gap: 12px; min-width: 0; font-size: 12.5px; }
+.evidence h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.evidence svg { display: block; width: 100%; overflow: visible; }
+.evidence svg text, .coverage svg text { fill: var(--muted); font: 10.5px var(--sans); }
+.pair { display: flex; justify-content: space-between; gap: 12px; }
+.pair b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.fine { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.key span { display: inline-flex; align-items: center; gap: 6px; }
+.key svg, .key i { width: 12px; height: 12px; flex: none; border-radius: 2px; }
+.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 14px; font-size: 12.5px; }
+.facts dt { color: var(--muted); overflow-wrap: anywhere; }
+.facts dd { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.focus { fill: var(--focus); background: var(--focus); }
+.fpeer { fill: var(--peer); background: var(--peer); }
+.frest { fill: var(--rest); background: var(--rest); }
+.seg { stroke: var(--surface); stroke-width: 2; }
+.track { fill: var(--track); }
+.ref { stroke: var(--ink); stroke-width: 2; }
+.ref.flag { stroke: var(--axis); }
+.ref.dash { stroke-dasharray: 3 2; stroke-width: 1.5; }
+.link { stroke: var(--focus); stroke-width: 2; }
+.base { stroke: var(--hair); }
+.start { fill: var(--surface); stroke: var(--ink-2); stroke-width: 2; }
+.evidence svg .num { fill: var(--ink); font-size: 12px; font-weight: 600; }
+
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { padding: 9px 9px; text-align: left; border-bottom: 1px solid var(--hair); white-space: nowrap; vertical-align: top; }
+th { font-weight: 600; font-size: 12px; color: var(--ink-2); background: var(--surface-2); }
+.n { text-align: right; font-variant-numeric: tabular-nums; }
+.n i, .q { display: block; color: var(--muted); font-style: normal; font-size: 11.5px; }
+.q { font-family: var(--mono); max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--surface-2); }
+.chips { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+footer { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--hair); color: var(--muted); font-size: 12px; }
+
+#tip { position: fixed; z-index: 10; pointer-events: none; max-width: 340px; background: var(--tip-bg); color: var(--tip-ink); padding: 8px 10px; border-radius: 6px; font-size: 12px; line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); }
+#tip[hidden] { display: none; }
+
+@media (max-width: 900px) {
+  .page { padding: 0 16px 40px; }
+  .finding, .report-head { grid-template-columns: minmax(0, 1fr); }
+  .coverage, .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media print {
+  .topbar nav { display: none; }
+  .finding, .chart, tr { break-inside: avoid; }
+  .query { max-height: none; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="g-crit" viewBox="0 0 10 10"><path d="M5 .5l4.5 9h-9z" fill="currentColor"/></symbol>
+<symbol id="g-warn" viewBox="0 0 10 10"><path d="M5 .5L9.5 5 5 9.5.5 5z" fill="currentColor"/></symbol>
+<symbol id="g-info" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4.2" fill="currentColor"/></symbol>
+</defs></svg>
+<div class="page">
+<div class="topbar">
+<div class="brand"><b>click-dog</b> <span class="mono">analyze queries</span></div>
+<nav aria-label="Sections"><a href="#coverage">Coverage</a><a href="#resource-use">Resource use</a><a href="#findings">Findings</a><a href="#families">Families</a></nav>
+</div>
+<div class="report-head">
+<div><h1>Query analysis, last hour on prod_cluster</h1><p>No findings across 8 query families.</p></div>
+<dl class="meta"><dt>Window</dt><dd class="mono">2026-09-12 06:40 to 07:40 UTC</dd><dt>Host</dt><dd class="mono">ch-prod-01.example, cluster queries on</dd><dt>Config</dt><dd class="mono">/etc/click-dog/click-dog.yaml</dd><dt>Limits</dt><dd>at least 3 executions, up to 200 exact queries, users, clients, client hosts and tables shown</dd></dl>
+</div>
+
+<section id="coverage">
+<div class="section-head"><h2>Coverage</h2><p>The data the analyzers had. If something here is unavailable, fewer checks ran.</p></div>
+<div class="coverage card">
+<div><span class="label mono">normalized_query_hash</span><span class="value ok">Available</span><span class="note">Groups queries that differ only in their values.</span></div>
+<div><span class="label">Query families</span><span class="value ok">Available</span><span class="note">8 families from 8 exact queries.</span></div>
+<div><span class="label">Query spans sampled</span><span class="value">1,000</span><span class="note">Attribution and query ID coverage are measured on this sample.</span></div>
+<div><span class="label">Spans with a query ID</span><span class="value">96% <small>960 of 1,000</small></span><svg class="meter" width="100%" height="32" aria-hidden="true"><rect class="track" y="5" width="100%" height="8" rx="4"/><rect class="focus" y="5" width="96%" height="8" rx="4"/><line class="ref" x1="80%" x2="80%" y1="1" y2="17"/><text x="80%" y="29" text-anchor="end">80% threshold</text></svg></div>
+</div>
+</section>
+
+<div class="tiles">
+<div class="tile card"><span class="sev crit"><svg aria-hidden="true"><use href="#g-crit"/></svg>Critical</span><span class="value">0</span><span class="note">none</span></div>
+<div class="tile card"><span class="sev warn"><svg aria-hidden="true"><use href="#g-warn"/></svg>Warning</span><span class="value">0</span><span class="note">none</span></div>
+<div class="tile card"><span class="sev info"><svg aria-hidden="true"><use href="#g-info"/></svg>Info</span><span class="value">0</span><span class="note">none</span></div>
+<div class="tile card"><span class="label">Families with a finding</span><span class="value">0 <small>of 8</small></span></div>
+</div>
+
+<section id="resource-use">
+<div class="section-head"><h2>Resource use by family</h2><p>Each mark is one query family, placed by its value divided by the median of the other families. Marks further right use more than their peers.</p></div>
+<div class="chart card">
+<h3>Ratio to peer median, 8 families</h3>
+<p>The resource_hog analyzer flags a family that reaches both the flag line and the metric's minimum.</p>
+<div class="scroll">
+<svg class="strip" viewBox="0 0 1040 266" role="group" aria-label="Ratio to peer median, 8 families, on four resource metrics. The families table lists every value.">
+<line class="grid" x1="269.2" x2="269.2" y1="26" y2="226"/><text x="269.2" y="242" text-anchor="middle">0.1x</text>
+<line class="grid" x1="373.9" x2="373.9" y1="26" y2="226"/><text x="373.9" y="242" text-anchor="middle">0.25x</text>
+<line class="grid" x1="453.1" x2="453.1" y1="26" y2="226"/><text x="453.1" y="242" text-anchor="middle">0.5x</text>
+<line class="median" x1="532.2" x2="532.2" y1="26" y2="226"/><text class="medlabel" x="532.2" y="242" text-anchor="middle">1x median</text>
+<line class="grid" x1="611.4" x2="611.4" y1="26" y2="226"/><text x="611.4" y="242" text-anchor="middle">2x</text>
+<line class="grid" x1="716.1" x2="716.1" y1="26" y2="226"/><text x="716.1" y="242" text-anchor="middle">5x</text>
+<line class="grid" x1="795.3" x2="795.3" y1="26" y2="226"/><text x="795.3" y="242" text-anchor="middle">10x</text>
+<line class="grid" x1="874.5" x2="874.5" y1="26" y2="226"/><text x="874.5" y="242" text-anchor="middle">20x</text>
+<line class="grid" x1="979.2" x2="979.2" y1="26" y2="226"/><text x="979.2" y="242" text-anchor="middle">50x</text>
+<text x="595" y="260" text-anchor="middle">ratio to peer median, log scale; anything below 0.05x is drawn on the left edge</text>
+<rect class="band" x="657.8" y="38" width="342.2" height="40"/>
+<line class="thr" x1="657.8" x2="657.8" y1="38" y2="78"/><line class="thr" x1="874.5" x2="874.5" y1="38" y2="78"/><text x="661.8" y="36">flag ≥ 3x</text><text x="878.5" y="36">critical ≥ 20x</text>
+<text class="rowlabel" x="0" y="50">p95 duration</text><text x="0" y="63">median of all 199 ms</text><text x="0" y="76">minimum to flag 1.00 s</text>
+<g data-tip-row="p95 duration">
+<circle class="peer" cx="498.7" cy="46" r="4.5" data-tip="qf_500f5c4f
+170 ms, 0.75x"/>
+<circle class="peer" cx="465.4" cy="60.8" r="4.5" data-tip="qf_e137393b
+127 ms, 0.56x"/>
+<circle class="peer" cx="619.5" cy="51.7" r="4.5" data-tip="qf_ca576800
+365 ms, 2.1x"/>
+<circle class="peer" cx="586.4" cy="66.5" r="4.5" data-tip="qf_5b7f44ed
+273 ms, 1.6x"/>
+<circle class="peer" cx="444.7" cy="57.3" r="4.5" data-tip="qf_449f73b1
+106 ms, 0.46x"/>
+<circle class="peer" cx="411.2" cy="48.2" r="4.5" data-tip="qf_d5c7509e
+79 ms, 0.35x"/>
+<circle class="peer" cx="640.4" cy="63" r="4.5" data-tip="qf_66ef2d8a
+438 ms, 2.6x"/>
+<circle class="peer" cx="565.8" cy="53.8" r="4.5" data-tip="qf_bee77f63
+228 ms, 1.3x"/>
+</g>
+<rect class="band" x="716.1" y="86" width="283.9" height="40"/>
+<line class="thr" x1="716.1" x2="716.1" y1="86" y2="126"/><line class="thr" x1="874.5" x2="874.5" y1="86" y2="126"/><text x="720.1" y="84">flag ≥ 5x</text>
+<text class="rowlabel" x="0" y="98">p95 read_rows</text><text x="0" y="111">median of all 125K</text><text x="0" y="124">minimum to flag 1.0M</text>
+<g data-tip-row="p95 read_rows">
+<circle class="peer" cx="420.2" cy="94" r="4.5" data-tip="qf_500f5c4f
+57K, 0.38x"/>
+<circle class="peer" cx="480.7" cy="108.8" r="4.5" data-tip="qf_e137393b
+97K, 0.64x"/>
+<circle class="peer" cx="476.2" cy="99.7" r="4.5" data-tip="qf_ca576800
+94K, 0.61x"/>
+<circle class="peer" cx="588.3" cy="114.5" r="4.5" data-tip="qf_5b7f44ed
+159K, 1.6x"/>
+<circle class="peer" cx="583.8" cy="105.3" r="4.5" data-tip="qf_449f73b1
+153K, 1.6x"/>
+<circle class="peer" cx="644.3" cy="96.2" r="4.5" data-tip="qf_d5c7509e
+260K, 2.7x"/>
+<circle class="peer" cx="424.7" cy="111" r="4.5" data-tip="qf_66ef2d8a
+60K, 0.39x"/>
+<circle class="peer" cx="639.8" cy="101.8" r="4.5" data-tip="qf_bee77f63
+250K, 2.6x"/>
+</g>
+<rect class="band" x="716.1" y="134" width="283.9" height="40"/>
+<line class="thr" x1="716.1" x2="716.1" y1="134" y2="174"/><line class="thr" x1="874.5" x2="874.5" y1="134" y2="174"/>
+<text class="rowlabel" x="0" y="146">p95 read_bytes</text><text x="0" y="159">median of all 15 MiB</text><text x="0" y="172">minimum to flag 128 MiB</text>
+<g data-tip-row="p95 read_bytes">
+<circle class="peer" cx="420.2" cy="142" r="4.5" data-tip="qf_500f5c4f
+6.9 MiB, 0.38x"/>
+<circle class="peer" cx="480.7" cy="156.8" r="4.5" data-tip="qf_e137393b
+12 MiB, 0.64x"/>
+<circle class="peer" cx="476.2" cy="147.7" r="4.5" data-tip="qf_ca576800
+11 MiB, 0.61x"/>
+<circle class="peer" cx="588.3" cy="162.5" r="4.5" data-tip="qf_5b7f44ed
+19 MiB, 1.6x"/>
+<circle class="peer" cx="583.8" cy="153.3" r="4.5" data-tip="qf_449f73b1
+18 MiB, 1.6x"/>
+<circle class="peer" cx="644.3" cy="144.2" r="4.5" data-tip="qf_d5c7509e
+31 MiB, 2.7x"/>
+<circle class="peer" cx="424.7" cy="159" r="4.5" data-tip="qf_66ef2d8a
+7.2 MiB, 0.39x"/>
+<circle class="peer" cx="639.8" cy="149.8" r="4.5" data-tip="qf_bee77f63
+30 MiB, 2.6x"/>
+</g>
+<rect class="band" x="657.8" y="182" width="342.2" height="40"/>
+<line class="thr" x1="657.8" x2="657.8" y1="182" y2="222"/><line class="thr" x1="874.5" x2="874.5" y1="182" y2="222"/><text x="661.8" y="180">flag ≥ 3x</text>
+<text class="rowlabel" x="0" y="194">max memory</text><text x="0" y="207">median of all 89 MiB</text><text x="0" y="220">minimum to flag 512 MiB</text>
+<g data-tip-row="max memory">
+<circle class="peer" cx="476.1" cy="190" r="4.5" data-tip="qf_500f5c4f
+58 MiB, 0.61x"/>
+<circle class="peer" cx="489.6" cy="204.8" r="4.5" data-tip="qf_e137393b
+65 MiB, 0.69x"/>
+<circle class="peer" cx="561.3" cy="195.7" r="4.5" data-tip="qf_ca576800
+108 MiB, 1.3x"/>
+<circle class="peer" cx="574.8" cy="210.5" r="4.5" data-tip="qf_5b7f44ed
+122 MiB, 1.5x"/>
+<circle class="peer" cx="505.1" cy="201.3" r="4.5" data-tip="qf_449f73b1
+74 MiB, 0.79x"/>
+<circle class="peer" cx="518.7" cy="192.2" r="4.5" data-tip="qf_d5c7509e
+84 MiB, 0.89x"/>
+<circle class="peer" cx="545.8" cy="207" r="4.5" data-tip="qf_66ef2d8a
+94 MiB, 1.1x"/>
+<circle class="peer" cx="590.3" cy="197.8" r="4.5" data-tip="qf_bee77f63
+139 MiB, 1.7x"/>
+</g>
+</svg>
+</div>
+<div class="legend">
+<span><svg viewBox="0 0 14 14"><circle class="peer" cx="7" cy="7" r="4.5"/></svg>not flagged</span>
+<span><svg viewBox="0 0 14 14"><circle class="hollow" cx="7" cy="7" r="4.5"/></svg>past the flag line but under the minimum, not flagged</span>
+<span><svg viewBox="0 0 14 14"><path class="unjudged" d="M3 3l8 8m0-8l-8 8"/></svg>too few families to judge</span>
+<span><svg viewBox="0 0 14 14"><path class="warning" d="M7 1l6 6-6 6-6-6z"/></svg>warning</span>
+<span><svg viewBox="0 0 14 14"><path class="critical" d="M7 1l6 11h-12z"/></svg>critical</span>
+</div>
+</div>
+</section>
+
+<section id="findings">
+<div class="section-head"><h2>No findings</h2></div>
+<div class="findings">
+<div class="card empty">No analyzer flagged anything in this window.</div>
+</div>
+</section>
+
+<section id="families">
+<div class="section-head"><h2>Query families</h2><p>Busiest first. The small number under a value is that value divided by the median of the other families.</p></div>
+<div class="card scroll" tabindex="0" role="region" aria-label="Query families">
+<table>
+<thead><tr><th>Family</th><th>Findings</th><th class="n">Executions</th><th class="n">p95 duration</th><th class="n">p95 read_rows</th><th class="n">p95 read_bytes</th><th class="n">Max memory</th><th class="n">p99 duration</th><th>Top user, table</th></tr></thead>
+<tbody>
+<tr id="q1"><td class="mono">qf_500f5c4f82a0801e<span class="q">SELECT status, count() FROM shop.orders_3 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,463</td><td class="n">170 ms<i>0.75x</i></td><td class="n">57K<i>0.38x</i></td><td class="n">6.9 MiB<i>0.38x</i></td><td class="n">58 MiB<i>0.61x</i></td><td class="n">312 ms</td><td><span class="q">shop.orders_3</span></td></tr>
+<tr id="q2"><td class="mono">qf_e137393bfa0c0949<span class="q">SELECT status, count() FROM shop.orders_6 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,389</td><td class="n">127 ms<i>0.56x</i></td><td class="n">97K<i>0.64x</i></td><td class="n">12 MiB<i>0.64x</i></td><td class="n">65 MiB<i>0.69x</i></td><td class="n">233 ms</td><td><span class="q">shop.orders_6</span></td></tr>
+<tr id="q3"><td class="mono">qf_ca576800b0275265<span class="q">SELECT status, count() FROM shop.orders_2 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">982</td><td class="n">365 ms<i>2.1x</i></td><td class="n">94K<i>0.61x</i></td><td class="n">11 MiB<i>0.61x</i></td><td class="n">108 MiB<i>1.3x</i></td><td class="n">670 ms</td><td><span class="q">shop.orders_2</span></td></tr>
+<tr id="q4"><td class="mono">qf_5b7f44ed2792db90<span class="q">SELECT status, count() FROM shop.orders_5 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">908</td><td class="n">273 ms<i>1.6x</i></td><td class="n">159K<i>1.6x</i></td><td class="n">19 MiB<i>1.6x</i></td><td class="n">122 MiB<i>1.5x</i></td><td class="n">500 ms</td><td><span class="q">shop.orders_5</span></td></tr>
+<tr id="q5"><td class="mono">qf_449f73b1ddae24ac<span class="q">SELECT status, count() FROM shop.orders_1 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">501</td><td class="n">106 ms<i>0.46x</i></td><td class="n">153K<i>1.6x</i></td><td class="n">18 MiB<i>1.6x</i></td><td class="n">74 MiB<i>0.79x</i></td><td class="n">195 ms</td><td><span class="q">shop.orders_1</span></td></tr>
+<tr id="q6"><td class="mono">qf_d5c7509e5519add7<span class="q">SELECT status, count() FROM shop.orders_4 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">427</td><td class="n">79 ms<i>0.35x</i></td><td class="n">260K<i>2.7x</i></td><td class="n">31 MiB<i>2.7x</i></td><td class="n">84 MiB<i>0.89x</i></td><td class="n">145 ms</td><td><span class="q">shop.orders_4</span></td></tr>
+<tr id="q7"><td class="mono">qf_66ef2d8acc853702<span class="q">SELECT status, count() FROM shop.orders_7 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">353</td><td class="n">438 ms<i>2.6x</i></td><td class="n">60K<i>0.39x</i></td><td class="n">7.2 MiB<i>0.39x</i></td><td class="n">94 MiB<i>1.1x</i></td><td class="n">802 ms</td><td><span class="q">shop.orders_7</span></td></tr>
+<tr id="q8"><td class="mono">qf_bee77f630b34f6f3<span class="q">SELECT status, count() FROM shop.orders_0 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">20</td><td class="n">228 ms<i>1.3x</i></td><td class="n">250K<i>2.6x</i></td><td class="n">30 MiB<i>2.6x</i></td><td class="n">139 MiB<i>1.7x</i></td><td class="n">418 ms</td><td><span class="q">shop.orders_0</span></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<footer>Generated 2026-09-12 07:40:00 UTC from system.query_log and system.opentelemetry_span_log, read-only. This page contains normalized SQL and the names of users, clients, client hosts and tables. Treat it like logs and traces. The page source also holds the full JSON report, compressed.</footer>
+</div>
+<div id="tip" role="tooltip" hidden></div>
+<script type="application/gzip" data-encoding="base64" id="report">
+{
+  "schema_version": "analysis.report.v1",
+  "generated_at": "2026-09-12T07:40:00Z",
+  "window": {
+    "start": "2026-09-12T06:40:00Z",
+    "end": "2026-09-12T07:40:00Z"
+  },
+  "config": {
+    "config_path": "/etc/click-dog/click-dog.yaml",
+    "clickhouse_host": "ch-prod-01.example",
+    "clickhouse_cluster": "prod_cluster",
+    "use_cluster_queries": true,
+    "lookback": "1h0m0s",
+    "timeout": "2m0s",
+    "redact_dimensions": false,
+    "min_trace_duration_ms": 1000,
+    "min_executions": 3,
+    "family_limit": 200,
+    "span_sample_limit": 1000,
+    "query_preview_length": 500
+  },
+  "coverage": {
+    "normalized_query_supported": true,
+    "query_family_rollups_supported": true,
+    "query_family_count": 8,
+    "span_sample_available": true,
+    "span_sample_size": 1000,
+    "spans_with_query_id": 960,
+    "query_id_ratio": 0.96,
+    "query_log_by_id_lookback_days": 1,
+    "attribution_family_count": 0
+  },
+  "findings": [],
+  "families": [
+    {
+      "family_id": "qf_500f5c4f82a0801e",
+      "representative_query": "SELECT status, count() FROM shop.orders_3 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "110866000776062"
+      ],
+      "execution_count": 1463,
+      "p95_duration_ms": 170,
+      "p99_duration_ms": 312,
+      "max_memory_usage": 60547481,
+      "p95_read_rows": 57378,
+      "p95_read_bytes": 7219792,
+      "first_seen": "2026-09-12T06:40:03Z",
+      "last_seen": "2026-09-12T07:39:57Z",
+      "top_tables": [
+        "shop.orders_3"
+      ]
+    },
+    {
+      "family_id": "qf_e137393bfa0c0949",
+      "representative_query": "SELECT status, count() FROM shop.orders_6 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "134623000942361"
+      ],
+      "execution_count": 1389,
+      "p95_duration_ms": 127,
+      "p99_duration_ms": 233,
+      "max_memory_usage": 68180788,
+      "p95_read_rows": 97409,
+      "p95_read_bytes": 12256938,
+      "first_seen": "2026-09-12T06:40:06Z",
+      "last_seen": "2026-09-12T07:39:54Z",
+      "top_tables": [
+        "shop.orders_6"
+      ]
+    },
+    {
+      "family_id": "qf_ca576800b0275265",
+      "representative_query": "SELECT status, count() FROM shop.orders_2 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "102947000720629"
+      ],
+      "execution_count": 982,
+      "p95_duration_ms": 365,
+      "p99_duration_ms": 670,
+      "max_memory_usage": 113354062,
+      "p95_read_rows": 93682,
+      "p95_read_bytes": 11787867,
+      "first_seen": "2026-09-12T06:40:02Z",
+      "last_seen": "2026-09-12T07:39:58Z",
+      "top_tables": [
+        "shop.orders_2"
+      ]
+    },
+    {
+      "family_id": "qf_5b7f44ed2792db90",
+      "representative_query": "SELECT status, count() FROM shop.orders_5 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "126704000886928"
+      ],
+      "execution_count": 908,
+      "p95_duration_ms": 273,
+      "p99_duration_ms": 500,
+      "max_memory_usage": 127644770,
+      "p95_read_rows": 159042,
+      "p95_read_bytes": 20012094,
+      "first_seen": "2026-09-12T06:40:05Z",
+      "last_seen": "2026-09-12T07:39:55Z",
+      "top_tables": [
+        "shop.orders_5"
+      ]
+    },
+    {
+      "family_id": "qf_449f73b1ddae24ac",
+      "representative_query": "SELECT status, count() FROM shop.orders_1 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "95028000665196"
+      ],
+      "execution_count": 501,
+      "p95_duration_ms": 106,
+      "p99_duration_ms": 195,
+      "max_memory_usage": 78069898,
+      "p95_read_rows": 152955,
+      "p95_read_bytes": 19246235,
+      "first_seen": "2026-09-12T06:40:01Z",
+      "last_seen": "2026-09-12T07:39:59Z",
+      "top_tables": [
+        "shop.orders_1"
+      ]
+    },
+    {
+      "family_id": "qf_d5c7509e5519add7",
+      "representative_query": "SELECT status, count() FROM shop.orders_4 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "118785000831495"
+      ],
+      "execution_count": 427,
+      "p95_duration_ms": 79,
+      "p99_duration_ms": 145,
+      "max_memory_usage": 87912282,
+      "p95_read_rows": 259670,
+      "p95_read_bytes": 32674059,
+      "first_seen": "2026-09-12T06:40:04Z",
+      "last_seen": "2026-09-12T07:39:56Z",
+      "top_tables": [
+        "shop.orders_4"
+      ]
+    },
+    {
+      "family_id": "qf_66ef2d8acc853702",
+      "representative_query": "SELECT status, count() FROM shop.orders_7 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "142542000997794"
+      ],
+      "execution_count": 353,
+      "p95_duration_ms": 438,
+      "p99_duration_ms": 802,
+      "max_memory_usage": 98995509,
+      "p95_read_rows": 59661,
+      "p95_read_bytes": 7507087,
+      "first_seen": "2026-09-12T06:40:07Z",
+      "last_seen": "2026-09-12T07:39:53Z",
+      "top_tables": [
+        "shop.orders_7"
+      ]
+    },
+    {
+      "family_id": "qf_bee77f630b34f6f3",
+      "representative_query": "SELECT status, count() FROM shop.orders_0 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "87109000609763"
+      ],
+      "execution_count": 20,
+      "p95_duration_ms": 228,
+      "p99_duration_ms": 418,
+      "max_memory_usage": 146158683,
+      "p95_read_rows": 249733,
+      "p95_read_bytes": 31423630,
+      "first_seen": "2026-09-12T06:40:00Z",
+      "last_seen": "2026-09-12T07:40:00Z",
+      "top_tables": [
+        "shop.orders_0"
+      ]
+    }
+  ],
+  "analyzer_runs": [
+    {
+      "name": "coverage",
+      "findings": 0,
+      "duration_ms": 0
+    },
+    {
+      "name": "resource_hog",
+      "findings": 0,
+      "duration_ms": 0
+    },
+    {
+      "name": "attribution_gap",
+      "findings": 0,
+      "duration_ms": 0
+    },
+    {
+      "name": "skew",
+      "findings": 0,
+      "duration_ms": 0
+    }
+  ]
+}
+</script>
+<script>(function () {
+  var tip = document.getElementById('tip');
+  function target(e) {
+    return e.target.closest ? e.target.closest('[data-tip]') : null;
+  }
+  function place(x, y) {
+    var pad = 14, w = tip.offsetWidth, h = tip.offsetHeight;
+    var left = x + pad, top = y + pad;
+    if (left + w > window.innerWidth - 8) left = Math.max(8, x - w - pad);
+    if (top + h > window.innerHeight - 8) top = Math.max(8, y - h - pad);
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  }
+  function show(el, x, y) {
+    // Marks in one row share a heading, kept on the row to save space.
+    var row = el.closest('[data-tip-row]');
+    tip.textContent = (row ? row.getAttribute('data-tip-row') + '\n' : '') + el.getAttribute('data-tip');
+    tip.hidden = false;
+    place(x, y);
+  }
+  function hide() { tip.hidden = true; }
+
+  document.addEventListener('pointerover', function (e) {
+    var el = target(e);
+    if (el) show(el, e.clientX, e.clientY); else hide();
+  });
+  document.addEventListener('pointermove', function (e) {
+    if (!tip.hidden && target(e)) place(e.clientX, e.clientY);
+  });
+  document.addEventListener('focusin', function (e) {
+    var el = target(e);
+    if (!el) return;
+    var r = el.getBoundingClientRect();
+    show(el, r.left + r.width / 2, r.top + r.height / 2);
+  });
+  document.addEventListener('focusout', hide);
+  document.addEventListener('scroll', hide, true);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
+})();
+</script>
+</body>
+</html>

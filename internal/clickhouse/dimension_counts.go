@@ -123,12 +123,7 @@ func normalizeQueryFamilyDimensionCountOptions(opts QueryFamilyDimensionCountOpt
 	if opts.MinExecutionCount == 0 {
 		opts.MinExecutionCount = 1
 	}
-	if opts.ExactGroupLimit <= 0 {
-		opts.ExactGroupLimit = defaultQueryFamilyExactGroupLimit
-	}
-	if opts.ExactGroupLimit > maxQueryFamilyExactGroupLimit {
-		opts.ExactGroupLimit = maxQueryFamilyExactGroupLimit
-	}
+	opts.ExactGroupLimit = EffectiveFamilyLimit(opts.ExactGroupLimit)
 	if opts.TopK <= 0 {
 		opts.TopK = queryfamily.TopKLimit
 	}
@@ -173,7 +168,7 @@ func (c *ClickHouseReader) queryFamilyDimensionCountsBuilder(opts QueryFamilyDim
 			  AND dimension_value != ''`, c.queryLogRef, nameArray, valueArray),
 		params: []interface{}{opts.StartTime, opts.EndTime},
 	}
-	b.addUserFilters(c.whitelistUsers, c.blacklistUsers)
+	b.addRowFilters(c, queryLogRows)
 
 	b.query += fmt.Sprintf(`
 			  AND normalized_query_hash IN (
@@ -184,7 +179,7 @@ func (c *ClickHouseReader) queryFamilyDimensionCountsBuilder(opts QueryFamilyDim
 				  AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
 				  AND normalized_query_hash != 0`, c.queryLogRef)
 	b.params = append(b.params, opts.StartTime, opts.EndTime)
-	b.addUserFilters(c.whitelistUsers, c.blacklistUsers)
+	b.addRowFilters(c, queryLogRows)
 	b.query += `
 				GROUP BY normalized_query_hash
 				HAVING count() >= ?

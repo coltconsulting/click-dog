@@ -195,6 +195,17 @@ func SortFindings(findings []Finding) {
 	})
 }
 
+// sortReportFamilies orders report families by execution count, busiest first,
+// then by family ID, so JSON diffs stay stable.
+func sortReportFamilies(families []ReportFamily) {
+	sort.Slice(families, func(i, j int) bool {
+		if families[i].ExecutionCount != families[j].ExecutionCount {
+			return families[i].ExecutionCount > families[j].ExecutionCount
+		}
+		return families[i].FamilyID < families[j].FamilyID
+	})
+}
+
 // BuildReport runs the registry and assembles the sorted AnalysisReport.
 // warnings is for command setup / config / environment warnings; coverage
 // warnings travel inside input.Coverage.
@@ -211,6 +222,7 @@ func BuildReport(ctx context.Context, reg *Registry, input AnalysisInput, genera
 		Config:        input.Config,
 		Coverage:      input.Coverage,
 		Findings:      findings,
+		Families:      buildReportFamilies(input, findings),
 		AnalyzerRuns:  runs,
 		Warnings:      warnings,
 	}

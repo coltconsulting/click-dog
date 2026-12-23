@@ -14,7 +14,8 @@ func (f fakeLeader) IsLeader() bool { return f.leader }
 
 // TestNewLeaderGate is the canonical coverage of the deployment-topology gate
 // rule shouldExport = !clusterMode || !electionActive || IsLeader(). Each row
-// maps to one of the required behaviors in deployment-topology.md.
+// is one case of that rule. docs/operating.md describes it under "Cluster mode
+// is leader-gated".
 func TestNewLeaderGate(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -81,5 +82,12 @@ func TestNewLeaderGate(t *testing.T) {
 				t.Errorf("gate() = %v, want %v", got, tt.wantExport)
 			}
 		})
+	}
+}
+
+func TestFollowerChecks_OnlyForAGatedElection(t *testing.T) {
+	gate := func() bool { return true }
+	if followerChecks(nil, nil) != nil || followerChecks(gate, nil) != nil {
+		t.Error("followerChecks without a gate or an election should be nil")
 	}
 }

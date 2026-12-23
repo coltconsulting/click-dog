@@ -1,0 +1,39 @@
+<clickhouse>
+    <!-- Three shards, one replica each. No Keeper: the demo tables are plain
+         MergeTree behind a Distributed table, created on each node in turn. -->
+    <remote_servers>
+        <demo>
+            <shard>
+                <replica>
+                    <host>clickhouse1</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+            <shard>
+                <replica>
+                    <host>clickhouse2</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+            <shard>
+                <replica>
+                    <host>clickhouse3</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </demo>
+    </remote_servers>
+
+    <!-- The one server change Click-Dog needs: native span logging. -->
+    <opentelemetry_span_log>
+        <database>system</database>
+        <table>opentelemetry_span_log</table>
+        <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(finish_date) ORDER BY (finish_date, finish_time_us, trace_id) TTL finish_date + INTERVAL 7 DAY</engine>
+        <flush_interval_milliseconds>1000</flush_interval_milliseconds>
+    </opentelemetry_span_log>
+
+    <!-- Flush quickly so each demo step sees the queries that just ran. -->
+    <query_log>
+        <flush_interval_milliseconds>1000</flush_interval_milliseconds>
+    </query_log>
+</clickhouse>

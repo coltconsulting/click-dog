@@ -17,6 +17,111 @@ const (
 	CycleSkipReasonLeaderStandby = "leader_standby"
 )
 
+// MaxHTTPUserAgentLength bounds an exported user agent, in bytes: the
+// query_log.http_user_agent enrichment, its backfill and Splunk HEC forms, and
+// the http.user.agent ClickHouse sets on a native HTTPHandler span. Driver
+// user agents run to about 150 bytes; the value is set by the client, so
+// anything longer is cut rather than exported whole.
+const MaxHTTPUserAgentLength = 256
+
+// ClickHouseAgentPrefix starts the User-Agent a ClickHouse server sends when
+// url(), urlCluster(), or a dictionary with an HTTP source reads from another
+// server. clickhouse-local sends it too.
+const ClickHouseAgentPrefix = "ClickHouse/"
+
+// MaxSpanAttributeLength bounds, in bytes, every exported string attribute of
+// a native span that has no bound of its own. SQL text is cut to the exporter's
+// max_query_length and the user agent to MaxHTTPUserAgentLength; everything
+// else ClickHouse or a client put on the span is cut here. A client sets most
+// of these values (tracestate, log_comment, the request URI, the query ID) at
+// any length, and a span larger than a collector's gRPC message limit, 4 MiB
+// by default, cannot be exported.
+const MaxSpanAttributeLength = 4096
+
+// MaxSpanAttributeKeyLength bounds, in bytes, the key of an exported string
+// attribute of a native span. A longer key is a client's too: the name of a
+// custom setting, or a key of a log_comment JSON object. The attribute is
+// dropped, since a cut key could collide with another attribute's.
+const MaxSpanAttributeKeyLength = 256
+
+// MaxLogCommentLength is the largest log_comment, in bytes, whose JSON keys
+// are promoted to log_comment.* attributes, and the largest URI scanned for a
+// log_comment parameter. The span read hands over a log_comment or a URI a
+// few bytes past it, so a longer one arrives longer and is skipped.
+const MaxLogCommentLength = 64 * 1024
+
+// Span attributes that hold SQL text. The query-text mode decides whether
+// each is exported, and an exporter cuts them to its max_query_length.
+const (
+	StatementAttribute = "db.statement"
+	// RemoteStatementAttribute is the statement ClickHouse sends to each shard
+	// or replica, recorded on its Connection::sendQuery span. It is SQL as
+	// written, literals included.
+	RemoteStatementAttribute         = "clickhouse.query"
+	NormalizedStatementAttribute     = "db.normalized_query"
+	EnrichedNormalizedQueryAttribute = "query_log.normalized_query"
+)
+
+// IsStatementAttribute reports whether a span attribute holds SQL text.
+func IsStatementAttribute(key string) bool {
+	switch key {
+	case StatementAttribute, RemoteStatementAttribute, NormalizedStatementAttribute, EnrichedNormalizedQueryAttribute:
+		return true
+	}
+	return false
+}
+
+// QueryOrigin is one distinct query_log row of a query, as the trace filters
+// read it: who ran the query, from where, and whether a client sent it. For a distributed query's secondary queries, User and Address are the
+// account and server the initiating node connects to the shard as; InitialUser
+// and InitialAddress name the client that started the query.
+type QueryOrigin struct {
+	// Hostname is the server that ran the query and logged the row.
+	Hostname       string
+	User           string
+	InitialUser    string
+	Address        string
+	InitialAddress string
+
+	// IsInitialQuery is true for a client query and false for remote work: a
+	// query ClickHouse runs to carry out a client query.
+	IsInitialQuery bool
+	// InitialQueryStartUs is the client query's start. ClickHouse also writes it
+	// as the start of remote work that failed before it began.
+	InitialQueryStartUs uint64
+	QueryStartUs        uint64
+	// SentByServer is true when the query's HTTP User-Agent is a ClickHouse
+	// server's (ClickHouseAgentPrefix).
+	SentByServer bool
+}
+
+// TraceNode is one span of a trace as the trace filters read it: its place in
+// the span tree, the server that logged it and, for a span that carries a
+// clickhouse.query_id, that ID and its db.statement. A span named `query` is the span every other span of
+// a query runs under. Other spans can carry a query ID too, such as
+// RemoteQueryExecutor::execute, but never anchor a query's spans.
+type TraceNode struct {
+	Hostname      string
+	SpanID        uint64
+	ParentSpanID  uint64
+	OperationName string
+	Kind          string
+	StartTimeUs   uint64
+	FinishTimeUs  uint64
+	QueryID       string
+	Statement     string
+}
+
+// AncestorRead asks a trace node read for the spans that can be ancestors of
+// some of the caller's spans: spans that started no later than StartedByUs and
+// are the parent of another span of Traces read. A span always starts after
+// its parent, so every ancestor of a span that started by StartedByUs is among
+// them. The zero value asks for none.
+type AncestorRead struct {
+	Traces      []uuid.UUID
+	StartedByUs uint64
+}
+
 // QueryLog represents a row from ClickHouse's system.query_log table.
 // Used in two contexts:
 //
@@ -48,25 +153,50 @@ type QueryLog struct {
 	NormalizedQueryHash uint64
 	NormalizedQuery     string
 	User                string
-	ClientName          string
-	ClientHostname      string
-	ClientAddress       string
+	// InitialUser is query_log.initial_user: the account of the client that
+	// started the initial query. It differs from User on a distributed
+	// query's secondary queries, which run as the interserver account.
+	InitialUser string
+	ClientName  string
+	// ClientVersion is the version a named client reported in the
+	// native-protocol handshake, as "major.minor.patch". It is empty otherwise:
+	// query_log.client_version_* then holds the server's own version, and an
+	// HTTP driver is named in HTTPUserAgent instead.
+	ClientVersion string
+	// HTTPUserAgent is the leading bytes of query_log.http_user_agent, a few
+	// past MaxHTTPUserAgentLength; export.TruncateUserAgent cuts it to the limit.
+	HTTPUserAgent  string
+	ClientHostname string
+	ClientAddress  string
 	// InitialAddress is query_log.initial_address: the address of the client
 	// that started the initial query. For the initial query it equals
 	// ClientAddress; for the secondary queries a distributed query fans out to
 	// other servers it names the originating client, where ClientAddress names
 	// the initiating server. Client-scoped decisions (the IP whitelist) use it.
-	InitialAddress   string
-	DatabasesVisited []string
-	TablesVisited    []string
-	ExceptionCode    int32
-	ReadRows         uint64
-	ReadBytes        uint64
-	WrittenRows      uint64
-	WrittenBytes     uint64
-	ResultRows       uint64
-	ResultBytes      uint64
-	MemoryUsage      uint64
+	InitialAddress string
+	// IsInitialQuery is true for a client query and false for remote work. It
+	// is set on rows read with their query text, not on enrichment rows or
+	// running queries.
+	IsInitialQuery bool
+	// Hostname, QueryStartUs, InitialQueryID, and InitialQueryStartUs are set
+	// only on rows read by query ID for live spans, to tell apart the queries
+	// that used one ID. Hostname is the server that logged the row. The last
+	// two name the client query the row belongs to: on a client query's row,
+	// they are its own ID and start.
+	Hostname            string
+	QueryStartUs        uint64
+	InitialQueryID      string
+	InitialQueryStartUs uint64
+	DatabasesVisited    []string
+	TablesVisited       []string
+	ExceptionCode       int32
+	ReadRows            uint64
+	ReadBytes           uint64
+	WrittenRows         uint64
+	WrittenBytes        uint64
+	ResultRows          uint64
+	ResultBytes         uint64
+	MemoryUsage         uint64
 }
 
 // QueryFamilyExactGroup is the level-zero aggregate for query-family rollups.
@@ -226,6 +356,14 @@ type ExportSinkStatus struct {
 	// accepted by every sink, while PolicyAnySuccess reports the union accepted
 	// by any sink.
 	Accepted int
+
+	// RepairedStrings is the number of string values this sink replaced with
+	// valid UTF-8 before sending: each invalid byte becomes U+FFFD. It counts
+	// every attempt, so a retried export counts its repairs again. Only the
+	// OTLP exporter reports it, because protobuf refuses to encode invalid
+	// UTF-8; Splunk HEC's JSON encoder makes the same replacement without
+	// reporting it.
+	RepairedStrings int
 
 	// Error is nil when the sink accepted its attempted payload.
 	Error error

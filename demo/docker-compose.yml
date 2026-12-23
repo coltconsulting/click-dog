@@ -1,0 +1,64 @@
+# Click-Dog demo stack: a 3-shard ClickHouse cluster and Jaeger.
+#
+# Separate from testing/docker-compose.integration.yml: its own project name,
+# container names and host ports, so both can run at once. Every port binds to
+# loopback only, because the demo users have no real credentials.
+#
+# Start it through `make run-demo` (or demo/run.sh), which also loads the data.
+#
+# CLICKHOUSE_VERSION picks the server image (default 26.8, the current LTS).
+
+name: click-dog-demo
+
+x-clickhouse: &clickhouse
+  image: clickhouse/clickhouse-server:${CLICKHOUSE_VERSION:-26.8}
+  volumes:
+    - ./clickhouse/config.xml:/etc/clickhouse-server/config.d/demo.xml:ro
+    - ./clickhouse/users.xml:/etc/clickhouse-server/users.d/demo.xml:ro
+  environment:
+    # From 25.x the image's entrypoint limits a passwordless default user to
+    # loopback, which blocks the inter-node traffic Distributed tables and
+    # cluster() use. Keep the stock users.xml.
+    - CLICKHOUSE_SKIP_USER_SETUP=1
+  # Caps keep the demo polite on a laptop. Two CPUs per shard also keep query
+  # timings close from one machine to the next.
+  mem_limit: 2g
+  cpus: 2
+  ulimits:
+    nofile:
+      soft: 262144
+      hard: 262144
+  healthcheck:
+    test: ["CMD", "wget", "--spider", "-q", "localhost:8123/ping"]
+    interval: 2s
+    timeout: 5s
+    retries: 60
+    start_period: 15s
+
+services:
+  clickhouse1:
+    <<: *clickhouse
+    container_name: click-dog-demo-ch1
+    hostname: clickhouse1
+    ports:
+      - "127.0.0.1:29000:9000"    # Native protocol: click-dog connects here
+      - "127.0.0.1:28123:8123"    # HTTP interface: the demo workload sends queries here
+
+  clickhouse2:
+    <<: *clickhouse
+    container_name: click-dog-demo-ch2
+    hostname: clickhouse2
+
+  clickhouse3:
+    <<: *clickhouse
+    container_name: click-dog-demo-ch3
+    hostname: clickhouse3
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    container_name: click-dog-demo-jaeger
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:26686:16686"   # Jaeger UI
+      - "127.0.0.1:24317:4317"    # OTLP/gRPC: click-dog exports here
+      - "127.0.0.1:24318:4318"    # OTLP/HTTP: the demo workload posts its own spans here

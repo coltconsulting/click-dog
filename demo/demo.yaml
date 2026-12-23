@@ -1,0 +1,44 @@
+# Click-Dog config for the demo stack in demo/docker-compose.yml.
+#
+# Not a starting point for a real deployment: `click-dog init` writes those.
+# Full reference: https://click-dog.com/configuration/
+
+clickhouse:
+  host: localhost
+  port: 29000
+  database: system
+  username: click_dog_monitor
+  password: ${CLICKHOUSE_PASSWORD}
+  # Connect to one node and read every shard's logs through cluster().
+  cluster: demo
+  use_cluster_queries: true
+
+exporters:
+  otel:
+    - collector_address: localhost:24317
+      service_name: clickhouse
+
+monitor:
+  enabled: true
+  # Only traces at least this slow leave ClickHouse.
+  min_trace_duration_ms: 250
+  check_interval_s: 5
+
+filters:
+  # Leave Click-Dog's own reads out of the exports and the analysis.
+  blacklist_users:
+    - click_dog_monitor
+  # Drop high-volume engine-internal spans, as the production profile does.
+  blacklist_operations:
+    - "MergeTreeSource"
+    - "MergeTreeMarksLoader"
+    - "MergeTreeIndex"
+    - "MergeTreeSequentialSource"
+    - "VFSWrite"
+    - "WriteBufferFromS3"
+    - "ConcurrentJoin"
+    - "QueryPipelineEx"
+    - "ThreadPoolRead"
+    - "Formatter"
+
+log_level: info

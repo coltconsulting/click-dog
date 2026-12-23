@@ -55,6 +55,9 @@ func severityRank(s Severity) int {
 // before or around report construction. Data-quality and prerequisite
 // warnings discovered while building analysis input belong in
 // CoverageSummary.Warnings instead.
+//
+// Families lists every family the analyzers compared, busiest first.
+// It is empty when rollups are unsupported or nothing matched the window.
 type AnalysisReport struct {
 	SchemaVersion string             `json:"schema_version"`
 	GeneratedAt   time.Time          `json:"generated_at"`
@@ -62,6 +65,7 @@ type AnalysisReport struct {
 	Config        ReportConfig       `json:"config"`
 	Coverage      CoverageSummary    `json:"coverage"`
 	Findings      []Finding          `json:"findings"`
+	Families      []ReportFamily     `json:"families,omitempty"`
 	AnalyzerRuns  []AnalyzerRun      `json:"analyzer_runs"`
 	Comparison    *ComparisonSummary `json:"comparison,omitempty"`
 	Warnings      []string           `json:"warnings,omitempty"`
@@ -97,6 +101,11 @@ type AnalysisWindow struct {
 // CoverageSummary reports how complete the analysis input is. Warnings holds
 // data-quality and prerequisite warnings discovered while building analysis
 // input, such as span sampling being unavailable.
+//
+// The span sample holds only `query` spans: a query's internal child spans
+// never carry clickhouse.query_id or log_comment. SpanSampleSize counts the
+// sampled `query` spans, SpansWithQueryID counts those that carry the
+// attribute, and QueryIDRatio is their ratio.
 type CoverageSummary struct {
 	NormalizedQuerySupported    bool     `json:"normalized_query_supported"`
 	QueryFamilyRollupsSupported bool     `json:"query_family_rollups_supported"`

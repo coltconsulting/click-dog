@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,8 +19,11 @@ import (
 // maxLogCommentSize caps the size of a single log_comment value processed by
 // ExtractLogComment. Above this size the value is dropped (no JSON parse, no
 // attribute write) to bound per-span memory in the face of a malformed or
-// hostile log_comment from a misbehaving ClickHouse client.
-const maxLogCommentSize = 64 * 1024
+// hostile log_comment from a misbehaving ClickHouse client. A URI longer than
+// it is not scanned for a log_comment parameter either: the span read hands
+// over only its start, and a comment cut there would be promoted as a broken
+// value.
+const maxLogCommentSize = model.MaxLogCommentLength
 
 // ExtractLogComment finds ClickHouse log_comment values and promotes JSON
 // keys to top-level span attributes prefixed with "log_comment.".
@@ -30,9 +34,11 @@ const maxLogCommentSize = 64 * 1024
 //     (e.g. "clickhouse.setting.log_comment" on query-kind spans). The value
 //     is expected to be JSON or a plain string.
 //
-//  2. URI-encoded attributes (http.url, http.target, or any value containing
-//     "log_comment=") on HTTP-kind spans. The log_comment query parameter
-//     is URL-decoded and then treated the same as case (1).
+//  2. URI attributes (http.url, http.target, then any other attribute
+//     filter.IsURIAttribute recognizes) on HTTP-kind spans. The log_comment
+//     query parameter is URL-decoded and then treated the same as case (1).
+//     Statement attributes are never scanned: a SQL literal containing
+//     "log_comment=" must not become exported metadata.
 //
 // Non-JSON values are set as a single "log_comment" attribute.
 // A copy of the Attributes map is made to avoid mutating the original.
@@ -62,7 +68,7 @@ func ExtractLogComment(span *model.OpenTelemetrySpan) {
 	// 2. URI-encoded fallback (for HTTP-kind spans without direct attribute)
 	if raw == "" {
 		for _, key := range []string{"http.url", "http.target"} {
-			if v, ok := span.Attributes[key]; ok {
+			if v, ok := span.Attributes[key]; ok && len(v) <= maxLogCommentSize {
 				if lc := extractLogCommentFromURI(v); lc != "" {
 					raw = lc
 					break
@@ -71,10 +77,12 @@ func ExtractLogComment(span *model.OpenTelemetrySpan) {
 		}
 	}
 
-	// 3. Last resort: scan all attributes for a URI containing log_comment=
+	// 3. Last resort: any other URI attribute containing log_comment=. Only
+	// URI attributes are scanned; db.statement and clickhouse.query hold SQL,
+	// and a literal there is query text, not a log_comment.
 	if raw == "" {
-		for _, v := range span.Attributes {
-			if strings.Contains(v, "log_comment=") {
+		for k, v := range span.Attributes {
+			if filter.IsURIAttribute(k) && len(v) <= maxLogCommentSize && strings.Contains(v, "log_comment=") {
 				if lc := extractLogCommentFromURI(v); lc != "" {
 					raw = lc
 					break
@@ -145,32 +153,6 @@ func extractLogCommentFromURI(uri string) string {
 	return vals.Get("log_comment")
 }
 
-// ShouldFilterSpanByUser reports whether the user filter excludes this span.
-// HasUserFilter short-circuits the ResolveSpanUser map lookup in the hot
-// per-span loop when no user filter is configured — keep the guard.
-func ShouldFilterSpanByUser(span model.OpenTelemetrySpan, f *filter.QueryFilter, queryLogMap map[string]model.QueryLog) bool {
-	return f.HasUserFilter() && f.ShouldFilterUser(ResolveSpanUser(span, queryLogMap))
-}
-
-// ResolveSpanUser returns the originating ClickHouse user for a span, or "" if
-// it cannot be determined. The clickhouse.user attribute is checked first
-// (forward-compat: CH does not currently emit it on opentelemetry_span_log,
-// but a future version may); otherwise the user is resolved through the
-// query_log enrichment map by clickhouse.query_id. Spans without query_id —
-// typically internal child spans — return "" and are dropped by an active
-// whitelist, matching the strict semantics of the IP whitelist.
-func ResolveSpanUser(span model.OpenTelemetrySpan, queryLogMap map[string]model.QueryLog) string {
-	if u := span.Attributes["clickhouse.user"]; u != "" {
-		return u
-	}
-	if qid := span.Attributes["clickhouse.query_id"]; qid != "" {
-		if ql, ok := queryLogMap[qid]; ok {
-			return ql.User
-		}
-	}
-	return ""
-}
-
 // OriginatingAddress returns the address of the client that started the
 // query a query_log row belongs to. A distributed query fans out to other
 // servers as secondary queries whose own `address` is the initiating server,
@@ -178,133 +160,271 @@ func ResolveSpanUser(span model.OpenTelemetrySpan, queryLogMap map[string]model.
 // query, so it is the value client-scoped decisions must use. Rows that carry
 // no initial address (an unset or zero value) fall back to their own address.
 func OriginatingAddress(ql model.QueryLog) string {
-	switch ql.InitialAddress {
+	return originatingAddress(ql.InitialAddress, ql.ClientAddress)
+}
+
+func originatingAddress(initial, own string) string {
+	switch initial {
 	case "", "::", "0.0.0.0", "::ffff:0.0.0.0":
-		return ql.ClientAddress
+		return own
 	}
-	return ql.InitialAddress
+	return initial
 }
 
-// TraceClientAddresses maps each trace to its originating client address. A
-// trace has exactly one client, but a distributed trace carries several query
-// spans — the initial query and one secondary query per remote server — and
-// only query spans reach the query log, so the map is built once per cycle
-// over every span and applied to the whole trace: resolving per span would
-// admit roots and drop children, or admit or drop a trace's shards by which
-// server's address happened to be seen first.
+// TraceDecision is FilteredTraces' verdict on a span page. The zero value
+// withholds nothing.
+type TraceDecision struct {
+	// Dropped holds the traces none of whose spans in the page are exported.
+	Dropped map[uuid.UUID]bool
+	// Unjudged holds the spans of the other traces that run under a query the
+	// blacklists cannot judge, such as a distributed query's work on another
+	// server, each with its reason: one of metrics.KnownWithheldReasons.
+	Unjudged map[model.SpanKey]string
+	// Unattributed holds the remaining spans that run under no query span
+	// read: their query has not finished, so it cannot be judged.
+	Unattributed map[model.SpanKey]bool
+}
+
+// Withholds reports whether span is not exported.
+func (d TraceDecision) Withholds(span *model.OpenTelemetrySpan) bool {
+	key := model.KeyOf(*span)
+	_, unjudged := d.Unjudged[key]
+	return d.Dropped[span.TraceID] || unjudged || d.Unattributed[key]
+}
+
+// FilteredTraces decides the trace-scoped filters for a live span page:
+// whitelist_ips, whitelist_users, blacklist_users, and blacklist_queries. Each
+// needs a query's client, user, or statement, which only a trace's query
+// spans carry, so a per-span check would export or drop a query's child spans
+// regardless of the query.
 //
-// A query-log row wins over a span attribute for the same trace whatever the
-// row order: every row of a query names the same originating client, whereas
-// a client.address attribute (forward-compat — ClickHouse does not emit it on
-// span-log rows today) would be per server.
-func TraceClientAddresses(spans []model.OpenTelemetrySpan, queryLogMap map[string]model.QueryLog) map[uuid.UUID]string {
-	addrs := make(map[uuid.UUID]string)
-	for i := range spans {
-		if _, ok := addrs[spans[i].TraceID]; ok {
-			continue
-		}
-		if addr := queryLogClientAddress(spans[i], queryLogMap); addr != "" {
-			addrs[spans[i].TraceID] = addr
-		}
+// Every trace is decided from the query spans the span log records for it,
+// whichever page each landed in, and from the query_log rows of each query's
+// ID, read without the user whitelist splice the enrichment SQL carries. Both
+// logs are read from shortly before the earliest start of the page's spans,
+// which holds the query span each of those spans runs under and that query's
+// query_log rows. A trace is dropped when any of its queries matches
+// blacklist_queries, or when a row is from a client outside whitelist_ips or
+// one that fails AllowsQueryUsers. It fails closed: a trace with no query span
+// yet is dropped, and under the user and IP filters so is one with a query that
+// has no query_log row of its own (remoteWork.ownRows).
+//
+// Under the two blacklists, a span of a trace that is kept is withheld when it
+// runs under a query they cannot judge (remoteWork).
+//
+// A span of a trace that is kept is exported only when it is attributed: its
+// parent chain reaches a `query` span read, or it is the connection span a
+// query span read runs directly under. The spans of a query that has not
+// finished have no query span yet, so they are withheld rather than exported
+// on the verdict of the trace's other queries. ClickHouse logs the query span
+// when the query finishes, which moves the trace past the live walk's
+// watermark, so it is read and decided again then. An error from either read
+// returns err and no decision, so the caller can withhold the page and fail the
+// cycle.
+func FilteredTraces(
+	ctx context.Context,
+	reader TraceQueryReader,
+	spans []model.OpenTelemetrySpan,
+	f *filter.QueryFilter,
+	lookbackDays int,
+) (TraceDecision, error) {
+	if !f.HasTraceScopedFilter() {
+		return TraceDecision{}, nil
 	}
-	for i := range spans {
-		if _, ok := addrs[spans[i].TraceID]; ok {
-			continue
-		}
-		if addr := spans[i].Attributes["client.address"]; addr != "" {
-			addrs[spans[i].TraceID] = addr
-		}
-	}
-	return addrs
-}
-
-// UnresolvedTraceIDs lists, in first-seen order, the traces in spans that the
-// address map did not resolve — typically because the page holds children
-// whose query root sits in another page.
-func UnresolvedTraceIDs(spans []model.OpenTelemetrySpan, traceAddrs map[uuid.UUID]string) []uuid.UUID {
-	var missing []uuid.UUID
+	dropped := make(map[uuid.UUID]bool)
+	var order []uuid.UUID
 	seen := make(map[uuid.UUID]bool)
 	for i := range spans {
 		id := spans[i].TraceID
-		if seen[id] {
-			continue
+		if !seen[id] {
+			seen[id] = true
+			order = append(order, id)
 		}
-		seen[id] = true
-		if _, ok := traceAddrs[id]; !ok {
-			missing = append(missing, id)
+		// A blacklisted user stamped on the span or the page's own statement
+		// can decide the trace early. Only the blacklist applies here: from
+		// 25.8 a distributed query's work on another server stamps the
+		// interserver account, and the whitelist judges the client's account,
+		// which only query_log carries.
+		if u := spans[i].Attributes["clickhouse.user"]; u != "" && f.IsBlacklistedUser(u) {
+			dropped[id] = true
+		}
+		// The server that sends a distributed query's work to another one stamps
+		// the SQL it sent on its own span.
+		if f.IsBlacklistedQuery(spans[i].Attributes[model.StatementAttribute]) ||
+			f.IsBlacklistedQuery(spans[i].Attributes[model.RemoteStatementAttribute]) {
+			dropped[id] = true
 		}
 	}
-	return missing
-}
+	var traceIDs []uuid.UUID
+	for _, id := range order {
+		if !dropped[id] {
+			traceIDs = append(traceIDs, id)
+		}
+	}
+	if len(traceIDs) == 0 {
+		return TraceDecision{Dropped: dropped}, nil
+	}
 
-// ResolveTraceAddressesFromSpanLog resolves the originating client of traces
-// the current span page could not: it reads each trace's query IDs from the
-// span log, fetches those query_log rows, and takes the originating address of
-// the first row found. Traces with no query span inside lookbackDays, or whose
-// rows are missing from query_log, stay unresolved.
-func ResolveTraceAddressesFromSpanLog(ctx context.Context, reader LiveReader, traceIDs []uuid.UUID, lookbackDays int) (map[uuid.UUID]string, error) {
-	byTrace, err := reader.FetchTraceQueryIDs(ctx, traceIDs, lookbackDays)
+	// Attribute what the page can on its own, and ask the span log for the
+	// ancestors of the rest.
+	tree := newSpanTree(spans)
+	earliestStartUs := EarliestStartUs(spans, traceIDs)
+	byTrace, err := reader.FetchTraceNodes(ctx, traceIDs, lookbackDays, earliestStartUs, tree.ancestorRead(spans, dropped))
 	if err != nil {
-		return nil, err
+		return TraceDecision{}, fmt.Errorf("reading the traces' queries: %w", err)
 	}
-	var queryIDs []string
-	seen := make(map[string]bool)
-	for _, qids := range byTrace {
-		for _, qid := range qids {
-			if !seen[qid] {
-				seen[qid] = true
-				queryIDs = append(queryIDs, qid)
-			}
+	tree.add(byTrace)
+
+	// The page's own query spans are judged too: in cluster mode the span log
+	// read can land on another replica than the page did, and a query span
+	// that anchors spans must never go unjudged.
+	type traceQuery struct{ id, statement string }
+	queriesOf := make(map[uuid.UUID][]traceQuery, len(traceIDs))
+	distinct := make(map[uuid.UUID]map[traceQuery]bool, len(traceIDs))
+	addQuery := func(trace uuid.UUID, q traceQuery) {
+		if q.id == "" || dropped[trace] {
+			return
+		}
+		if distinct[trace] == nil {
+			distinct[trace] = make(map[traceQuery]bool)
+		}
+		if !distinct[trace][q] {
+			distinct[trace][q] = true
+			queriesOf[trace] = append(queriesOf[trace], q)
 		}
 	}
-	resolved := make(map[uuid.UUID]string)
-	if len(queryIDs) == 0 {
-		return resolved, nil
+	for i := range spans {
+		addQuery(spans[i].TraceID, traceQuery{spans[i].Attributes["clickhouse.query_id"], spans[i].Attributes["db.statement"]})
 	}
-	rows, err := reader.FetchQueryLogByQueryIDs(ctx, queryIDs, lookbackDays)
-	if err != nil {
-		return nil, err
+	for id, nodes := range byTrace {
+		for _, n := range nodes {
+			addQuery(id, traceQuery{n.QueryID, n.Statement})
+		}
 	}
-	for _, id := range traceIDs {
-		for _, qid := range byTrace[id] {
-			if ql, ok := rows[qid]; ok {
-				if addr := OriginatingAddress(ql); addr != "" {
-					resolved[id] = addr
-					break
+
+	// The user and IP filters judge each query on its rows, so one with no row
+	// fails them. The query blacklist needs the rows only to tell client
+	// queries from remote work; remoteWork withholds a query with none.
+	needRows := f.HasIPWhitelist() || f.HasUserFilter()
+	var origins map[string][]model.QueryOrigin
+	if needRows || f.HasQueryBlacklist() {
+		var queryIDs []string
+		asked := make(map[string]bool)
+		for _, queries := range queriesOf {
+			for _, q := range queries {
+				if !asked[q.id] {
+					asked[q.id] = true
+					queryIDs = append(queryIDs, q.id)
 				}
 			}
 		}
-	}
-	return resolved, nil
-}
-
-// ResolveSpanClientAddress returns the originating client address for a span,
-// or "" if it cannot be determined. The trace-level decision from
-// TraceClientAddresses is authoritative so every span of a trace gets the
-// same answer; a span is resolved on its own only when no trace decision
-// exists. A trace whose address cannot be resolved at all returns "" and is
-// dropped by an active whitelist, matching the strict semantics of the user
-// whitelist.
-func ResolveSpanClientAddress(span model.OpenTelemetrySpan, queryLogMap map[string]model.QueryLog, traceAddrs map[uuid.UUID]string) string {
-	if addr, ok := traceAddrs[span.TraceID]; ok {
-		return addr
-	}
-	if addr := queryLogClientAddress(span, queryLogMap); addr != "" {
-		return addr
-	}
-	return span.Attributes["client.address"]
-}
-
-// queryLogClientAddress resolves one span through the query_log enrichment
-// map by clickhouse.query_id, which is the source the IP whitelist is
-// documented to use, returning the originating client of that query.
-func queryLogClientAddress(span model.OpenTelemetrySpan, queryLogMap map[string]model.QueryLog) string {
-	if qid := span.Attributes["clickhouse.query_id"]; qid != "" {
-		if ql, ok := queryLogMap[qid]; ok {
-			return OriginatingAddress(ql)
+		if len(queryIDs) > 0 {
+			origins, err = reader.FetchQueryOrigins(ctx, queryIDs, lookbackDays, earliestStartUs)
+			if err != nil {
+				return TraceDecision{}, fmt.Errorf("reading the queries' users and clients: %w", err)
+			}
 		}
 	}
-	return ""
+
+	// rejected holds the IDs with a row that fails the user or IP filters. A
+	// client can reuse an ID, and one rejected query fails every query with it.
+	rejected := make(map[string]bool)
+	for id, rows := range origins {
+		rejected[id] = slices.ContainsFunc(rows, func(o model.QueryOrigin) bool {
+			return !f.AllowsQueryUsers(o.User, o.InitialUser) || !f.AllowsClient(originatingAddress(o.InitialAddress, o.Address))
+		})
+	}
+	remote := newRemoteWork(tree, origins, f.HasQueryBlacklist())
+	for _, id := range traceIDs {
+		fails := slices.ContainsFunc(queriesOf[id], func(q traceQuery) bool {
+			return f.IsBlacklistedQuery(q.statement) || rejected[q.id] || (needRows && len(origins[q.id]) == 0)
+		})
+		noOwnRow := needRows && slices.ContainsFunc(tree.queries[id], func(q model.SpanKey) bool {
+			found, _ := remote.ownRows(q)
+			return tree.nodes[q].anchors() && !found
+		})
+		if len(queriesOf[id]) == 0 || fails || noOwnRow {
+			dropped[id] = true
+		}
+	}
+	if f.HasQueryBlacklist() || f.HasUserBlacklist() {
+		remote.decide(slices.DeleteFunc(traceIDs, func(id uuid.UUID) bool { return dropped[id] }))
+	}
+
+	decision := TraceDecision{Dropped: dropped}
+	for i := range spans {
+		key := model.KeyOf(spans[i])
+		if dropped[key.TraceID] {
+			continue
+		}
+		if reason := remote.under(key); reason != "" {
+			if decision.Unjudged == nil {
+				decision.Unjudged = make(map[model.SpanKey]string)
+			}
+			decision.Unjudged[key] = reason
+		} else if !tree.attributed(key) {
+			if decision.Unattributed == nil {
+				decision.Unattributed = make(map[model.SpanKey]bool)
+			}
+			decision.Unattributed[key] = true
+		}
+	}
+	return decision, nil
+}
+
+// EarliestStartUs returns the earliest start_time_us among the spans of the
+// given traces, or 0 when spans holds none of them.
+func EarliestStartUs(spans []model.OpenTelemetrySpan, traceIDs []uuid.UUID) uint64 {
+	want := make(map[uuid.UUID]bool, len(traceIDs))
+	for _, id := range traceIDs {
+		want[id] = true
+	}
+	return earliestStartWhere(spans, func(s *model.OpenTelemetrySpan) bool { return want[s.TraceID] })
+}
+
+// earliestStartWhere returns the earliest start_time_us among the spans keep
+// accepts, or 0 when it accepts none.
+func earliestStartWhere(spans []model.OpenTelemetrySpan, keep func(*model.OpenTelemetrySpan) bool) uint64 {
+	var earliest uint64
+	found := false
+	for i := range spans {
+		if keep(&spans[i]) && (!found || spans[i].StartTimeUs < earliest) {
+			earliest, found = spans[i].StartTimeUs, true
+		}
+	}
+	return earliest
+}
+
+// AllowedSpans returns the spans scheduled export would keep: those
+// FilteredTraces does not withhold and whose operation passes
+// whitelist_operations. unjudged counts the spans left out because the
+// blacklists could not check the query they run under
+// (TraceDecision.Unjudged).
+// Readers that sample the span log outside the live walk, such as analyze,
+// use it so their output describes only what the filters admit. It fails
+// closed: a lookup error returns err and no spans.
+func AllowedSpans(
+	ctx context.Context,
+	reader TraceQueryReader,
+	spans []model.OpenTelemetrySpan,
+	f *filter.QueryFilter,
+	lookbackDays int,
+) (allowed []model.OpenTelemetrySpan, unjudged int, err error) {
+	decision, err := FilteredTraces(ctx, reader, spans, f, lookbackDays)
+	if err != nil {
+		return nil, 0, err
+	}
+	allowed = make([]model.OpenTelemetrySpan, 0, len(spans))
+	for i := range spans {
+		if _, ok := decision.Unjudged[model.KeyOf(spans[i])]; ok {
+			unjudged++
+		}
+		if decision.Withholds(&spans[i]) || !f.AllowsOperation(spans[i].OperationName) {
+			continue
+		}
+		allowed = append(allowed, spans[i])
+	}
+	return allowed, unjudged, nil
 }
 
 // UniqueQueryIDs returns the deduplicated set of ClickHouse query IDs
@@ -326,10 +446,17 @@ func UniqueQueryIDs(spans []model.OpenTelemetrySpan) []string {
 	return ids
 }
 
+// EarliestQueryStartUs returns the earliest start_time_us among the spans
+// that carry a clickhouse.query_id, the spans UniqueQueryIDs reads, or 0 when
+// none does. FetchQueryLogByQueryIDs reads query_log from shortly before it.
+func EarliestQueryStartUs(spans []model.OpenTelemetrySpan) uint64 {
+	return earliestStartWhere(spans, func(s *model.OpenTelemetrySpan) bool { return s.Attributes["clickhouse.query_id"] != "" })
+}
+
 // EnrichSpanFromQueryLog adds query_log metadata as span attributes.
 // Makes a copy of the Attributes map to avoid mutating the original.
 func EnrichSpanFromQueryLog(span *model.OpenTelemetrySpan, ql model.QueryLog, maxQueryLength int) {
-	newAttrs := make(map[string]string, len(span.Attributes)+18)
+	newAttrs := make(map[string]string, len(span.Attributes)+21)
 	for k, v := range span.Attributes {
 		newAttrs[k] = v
 	}
@@ -358,8 +485,21 @@ func EnrichSpanFromQueryLog(span *model.OpenTelemetrySpan, ql model.QueryLog, ma
 	if ql.User != "" {
 		newAttrs["query_log.user"] = ql.User
 	}
+	// On a shard's part of a distributed query, user is usually the interserver
+	// account, so also name the user who started the query. Do not fall back to
+	// user when this is empty: user can then be the interserver account, which
+	// is not who started the query.
+	if ql.InitialUser != "" {
+		newAttrs["query_log.initial_user"] = ql.InitialUser
+	}
 	if ql.ClientName != "" {
 		newAttrs["query_log.client_name"] = ql.ClientName
+	}
+	if ql.ClientVersion != "" {
+		newAttrs["query_log.client_version"] = ql.ClientVersion
+	}
+	if userAgent := export.TruncateUserAgent(ql.HTTPUserAgent); userAgent != "" {
+		newAttrs["query_log.http_user_agent"] = userAgent
 	}
 	if ql.ClientHostname != "" {
 		newAttrs["query_log.client_hostname"] = ql.ClientHostname
@@ -372,11 +512,9 @@ func EnrichSpanFromQueryLog(span *model.OpenTelemetrySpan, ql model.QueryLog, ma
 	}
 	if len(ql.DatabasesVisited) > 0 {
 		setStringSliceAttribute(&newStringSliceAttrs, "query_log.databases", ql.DatabasesVisited)
-		newAttrs["query_log.databases_csv"] = strings.Join(ql.DatabasesVisited, ",")
 	}
 	if len(ql.TablesVisited) > 0 {
 		setStringSliceAttribute(&newStringSliceAttrs, "query_log.tables", ql.TablesVisited)
-		newAttrs["query_log.tables_csv"] = strings.Join(ql.TablesVisited, ",")
 	}
 
 	span.Attributes = newAttrs

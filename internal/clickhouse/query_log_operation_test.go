@@ -83,9 +83,10 @@ func TestFetchQueryLogByQueryIDsScansQueryOperation(t *testing.T) {
 	now := time.Date(2026, 8, 2, 12, 0, 0, 0, time.UTC)
 	conn := &fakeConn{rows: newFakeRows([]any{
 		"qid-1", "QueryFinish", "Select", now, uint64(1500),
-		"default", "clickhouse-go", "app-1", "10.0.0.1", "10.0.0.1",
+		"default", "default", "clickhouse-go", "2.30.0", "probe-agent/1.0", "app-1", "10.0.0.1", "10.0.0.1",
 		[]string{"default"}, []string{"default.events"}, int32(0),
 		uint64(100), uint64(200), uint64(0), uint64(0), uint64(10), uint64(20), uint64(300),
+		"ch-1", int64(0), "", int64(0),
 	})}
 	reader := &ClickHouseReader{
 		conn:              conn,
@@ -95,11 +96,11 @@ func TestFetchQueryLogByQueryIDsScansQueryOperation(t *testing.T) {
 	}
 	reader.setUserFilter(nil, nil)
 
-	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1)
+	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1, 0)
 	if err != nil {
 		t.Fatalf("FetchQueryLogByQueryIDs failed: %v", err)
 	}
-	if got := logs["qid-1"].QueryOperation; got != "Select" {
+	if got := logs["qid-1"][0].QueryOperation; got != "Select" {
 		t.Errorf("QueryOperation = %q, want Select", got)
 	}
 }
@@ -108,9 +109,10 @@ func TestFetchQueryLogByQueryIDsScansWithoutQueryOperation(t *testing.T) {
 	now := time.Date(2026, 8, 2, 12, 0, 0, 0, time.UTC)
 	conn := &fakeConn{rows: newFakeRows([]any{
 		"qid-1", "QueryFinish", now, uint64(1500),
-		"default", "clickhouse-go", "app-1", "10.0.0.1", "10.0.0.1",
+		"interserver", "app", "clickhouse-go", "2.30.0", "probe-agent/1.0", "app-1", "10.0.0.1", "10.0.0.1",
 		[]string{"default"}, []string{"default.events"}, int32(0),
 		uint64(100), uint64(200), uint64(0), uint64(0), uint64(10), uint64(20), uint64(300),
+		"ch-1", int64(0), "", int64(0),
 	})}
 	reader := &ClickHouseReader{
 		conn:              conn,
@@ -120,14 +122,17 @@ func TestFetchQueryLogByQueryIDsScansWithoutQueryOperation(t *testing.T) {
 	}
 	reader.setUserFilter(nil, nil)
 
-	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1)
+	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1, 0)
 	if err != nil {
 		t.Fatalf("FetchQueryLogByQueryIDs failed: %v", err)
 	}
-	if got := logs["qid-1"].QueryOperation; got != "" {
+	if got := logs["qid-1"][0].QueryOperation; got != "" {
 		t.Errorf("QueryOperation = %q, want empty when query_kind is unsupported", got)
 	}
-	if got := logs["qid-1"].User; got != "default" {
-		t.Errorf("User = %q, want default; disabled operation column shifted scan destinations", got)
+	if got := logs["qid-1"][0].User; got != "interserver" {
+		t.Errorf("User = %q, want interserver; disabled operation column shifted scan destinations", got)
+	}
+	if got := logs["qid-1"][0].InitialUser; got != "app" {
+		t.Errorf("InitialUser = %q, want app", got)
 	}
 }

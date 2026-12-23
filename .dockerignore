@@ -5,6 +5,7 @@ LICENSE
 coverage.*
 benchmarks/
 dashboards/
+demo/
 deploy/
 docs/
 *.yaml

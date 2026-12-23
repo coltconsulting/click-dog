@@ -289,10 +289,10 @@ func TestExportSpans_LiveSourceAttribute(t *testing.T) {
 		{
 			name: "supplied source is authoritative",
 			attributes: map[string]string{
-				liveSpanSourceKey: "test-span",
+				liveSpanSourceKey: "test-export",
 				"custom":          "preserved",
 			},
-			wantSource: "test-span",
+			wantSource: "test-export",
 		},
 		{
 			name:       "absent source defaults to span log",
@@ -367,6 +367,63 @@ func TestExportSpans_LiveDBStatementTruncation(t *testing.T) {
 	}
 }
 
+// liveUserAgentCases are http.user.agent values as ClickHouse records them on
+// an HTTPHandler span: the whole header, at whatever length the client sent.
+func liveUserAgentCases() []struct{ name, userAgent, want string } {
+	const limit = model.MaxHTTPUserAgentLength
+	const driver = "clickhouse-js/1.4.0 (lv:nodejs/v20.11.0; os:linux)"
+	x := func(n int) string { return strings.Repeat("x", n) }
+	return []struct{ name, userAgent, want string }{
+		{"driver user agent kept whole", driver, driver},
+		{"at the limit", x(limit), x(limit)},
+		{"one byte over", x(limit + 1), x(limit) + "..."},
+		{"100,000 bytes", x(100000), x(limit) + "..."},
+		{"character crossing the limit dropped whole", x(limit-1) + "\u20actail", x(limit-1) + "..."},
+		{"empty stays present", "", ""},
+		// The limit counts recorded bytes; the exporters replace invalid ones
+		// afterwards, three bytes each.
+		{"invalid bytes replaced after the cut", strings.Repeat("\xff", limit+44), strings.Repeat("\ufffd", limit) + "..."},
+	}
+}
+
+func TestExportSpans_LiveUserAgentBound(t *testing.T) {
+	for _, tt := range liveUserAgentCases() {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := &mockTraceClient{}
+			exp := newTestExporter(mock)
+			// The user agent has its own limit: a short max_query_length must
+			// not cut it, and no limit on SQL must not leave it whole.
+			exp.maxQueryLength = 8
+			if len(tt.userAgent) > model.MaxHTTPUserAgentLength {
+				exp.maxQueryLength = 0
+			}
+			other := strings.Repeat("y", model.MaxHTTPUserAgentLength+50)
+			span := makeModelSpans(1, 1)[0]
+			span.OperationName = "HTTPHandler"
+			span.Attributes = map[string]string{
+				liveSpanUserAgentKey: tt.userAgent,
+				"http.method":        "POST",
+				"custom":             other,
+			}
+
+			if _, err := exp.ExportSpans(context.Background(), []model.OpenTelemetrySpan{span}); err != nil {
+				t.Fatalf("ExportSpans returned err: %v", err)
+			}
+
+			attrs := firstExportedSpan(t, mock).Attributes
+			if got := stringAttrValue(t, attrs, liveSpanUserAgentKey); got != tt.want {
+				t.Errorf("%s = %q (%d bytes), want %q", liveSpanUserAgentKey, got, len(got), tt.want)
+			}
+			if got := stringAttrValue(t, attrs, "custom"); got != other {
+				t.Errorf("custom was cut to %d bytes, want it unchanged", len(got))
+			}
+			if got := span.Attributes[liveSpanUserAgentKey]; got != tt.userAgent {
+				t.Errorf("input %s mutated to %d bytes, want %d", liveSpanUserAgentKey, len(got), len(tt.userAgent))
+			}
+		})
+	}
+}
+
 func TestExportSpans_LargeBatchChunks(t *testing.T) {
 	mock := &mockTraceClient{}
 	exp := newTestExporter(mock)
@@ -430,10 +487,6 @@ func TestExportSpans_EmitsStringSliceAttributes(t *testing.T) {
 		Kind:          "CLIENT",
 		StartTimeUs:   1_000_000,
 		FinishTimeUs:  2_000_000,
-		Attributes: map[string]string{
-			"query_log.tables_csv":    "default.events,system.numbers",
-			"query_log.databases_csv": "default,system",
-		},
 		StringSliceAttributes: map[string][]string{
 			"query_log.tables":    {"default.events", "system.numbers"},
 			"query_log.databases": {"default", "system"},
@@ -454,9 +507,6 @@ func TestExportSpans_EmitsStringSliceAttributes(t *testing.T) {
 	}
 	if got := stringSliceAttrValues(t, attrs, "query_log.databases"); !slices.Equal(got, []string{"default", "system"}) {
 		t.Fatalf("query_log.databases = %v, want [default system]", got)
-	}
-	if got := stringAttrValue(t, attrs, "query_log.tables_csv"); got != "default.events,system.numbers" {
-		t.Fatalf("query_log.tables_csv = %q, want default.events,system.numbers", got)
 	}
 }
 

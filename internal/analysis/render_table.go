@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"time"
@@ -11,12 +12,26 @@ import (
 // findings in Phase 1.
 const maxTableFindings = 50
 
+// PrintText is fmt.Fprintf for a plain-text report. It prints every string
+// argument with DisplayName: text from ClickHouse could otherwise clear the
+// terminal, or add lines that look like the report's own.
+func PrintText(w io.Writer, format string, args ...any) {
+	shown := make([]any, len(args))
+	for i, arg := range args {
+		if s, ok := arg.(string); ok {
+			arg = DisplayName(s)
+		}
+		shown[i] = arg
+	}
+	_, _ = fmt.Fprintf(w, format, shown...)
+}
+
 // RenderTable renders the dense human-readable report. No ANSI color —
 // output must stay friendly to logs and support bundles.
 func RenderTable(report AnalysisReport) string {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "Query analysis (lookback %s, %s..%s)\n",
+	PrintText(&b, "Query analysis (lookback %s, %s..%s)\n",
 		report.Config.Lookback,
 		report.Window.Start.UTC().Format(time.RFC3339),
 		report.Window.End.UTC().Format(time.RFC3339))
@@ -30,20 +45,20 @@ func RenderTable(report AnalysisReport) string {
 	if !report.Coverage.QueryFamilyRollupsSupported {
 		b.WriteString("  query_family_rollups: unsupported\n")
 	}
-	fmt.Fprintf(&b, "  families analyzed: %d\n", report.Coverage.QueryFamilyCount)
+	PrintText(&b, "  families analyzed: %d\n", report.Coverage.QueryFamilyCount)
 	switch {
 	case !report.Coverage.SpanSampleAvailable:
 		b.WriteString("  span query_id coverage: unavailable\n")
 	case report.Coverage.SpanSampleSize == 0:
-		b.WriteString("  span query_id coverage: no spans sampled\n")
+		b.WriteString("  span query_id coverage: no query spans sampled\n")
 	default:
-		fmt.Fprintf(&b, "  span query_id coverage: %.1f%% (%d/%d)\n",
+		PrintText(&b, "  span query_id coverage: %.1f%% (%d/%d query spans)\n",
 			report.Coverage.QueryIDRatio*100,
 			report.Coverage.SpansWithQueryID,
 			report.Coverage.SpanSampleSize)
 	}
 	for _, w := range report.Coverage.Warnings {
-		fmt.Fprintf(&b, "  warning: %s\n", w)
+		PrintText(&b, "  warning: %s\n", w)
 	}
 
 	if report.Comparison != nil {
@@ -92,16 +107,16 @@ func RenderTable(report AnalysisReport) string {
 	}
 	if len(ordinary) > 0 {
 		b.WriteString("\nFindings:\n")
-		fmt.Fprintf(&b, "  %-8s %-16s %-18s %s\n", "SEV", "ANALYZER", "FAMILY", "SUMMARY")
+		PrintText(&b, "  %-8s %-16s %-18s %s\n", "SEV", "ANALYZER", "FAMILY", "SUMMARY")
 	}
 	for _, f := range ordinary {
-		fmt.Fprintf(&b, "  %-8s %-16s %-18s %s\n", f.Severity, f.Analyzer, tableFamilyColumn(f.FamilyID), f.Summary)
+		PrintText(&b, "  %-8s %-16s %-18s %s\n", f.Severity, f.Analyzer, tableFamilyColumn(f.FamilyID), f.Summary)
 		if f.Recommendation != "" {
-			fmt.Fprintf(&b, "  %-8s %s\n", "", f.Recommendation)
+			PrintText(&b, "  %-8s %s\n", "", f.Recommendation)
 		}
 	}
 	if total > maxTableFindings {
-		fmt.Fprintf(&b, "\n(showing %d of %d findings; use --format json for the full report)\n", maxTableFindings, total)
+		PrintText(&b, "\n(showing %d of %d findings; use --format json for the full report)\n", maxTableFindings, total)
 	}
 
 	return b.String()
@@ -109,21 +124,21 @@ func RenderTable(report AnalysisReport) string {
 
 func renderComparisonSummary(b *strings.Builder, comparison ComparisonSummary) {
 	b.WriteString("\nComparison:\n")
-	fmt.Fprintf(b, "  status: %s\n", comparison.Status)
-	fmt.Fprintf(b, "  baseline: %s (%s..%s)\n",
+	PrintText(b, "  status: %s\n", comparison.Status)
+	PrintText(b, "  baseline: %s (%s..%s)\n",
 		comparison.BaselineID,
 		comparison.BaselineWindow.Start.UTC().Format(time.RFC3339),
 		comparison.BaselineWindow.End.UTC().Format(time.RFC3339))
-	fmt.Fprintf(b, "  hashes: %d matched, %d current-only, %d baseline-only\n",
+	PrintText(b, "  hashes: %d matched, %d current-only, %d baseline-only\n",
 		comparison.Counts.MatchedHashes,
 		comparison.Counts.CurrentOnlyHashes,
 		comparison.Counts.BaselineOnlyHashes)
-	fmt.Fprintf(b, "  families: %d matched, %d current-only, %d baseline-only\n",
+	PrintText(b, "  families: %d matched, %d current-only, %d baseline-only\n",
 		comparison.Counts.MatchedFamilies,
 		comparison.Counts.CurrentOnlyFamilies,
 		comparison.Counts.BaselineOnlyFamilies)
 	for _, warning := range comparison.Warnings {
-		fmt.Fprintf(b, "  warning: %s\n", warning)
+		PrintText(b, "  warning: %s\n", warning)
 	}
 }
 
@@ -133,10 +148,10 @@ func renderRegressionFindings(b *strings.Builder, findings []Finding) {
 		b.WriteString("  No regression findings.\n")
 		return
 	}
-	fmt.Fprintf(b, "  %-8s %-18s %-14s %-12s %-12s %s\n", "SEV", "FAMILY", "SIGNAL", "BASELINE", "CURRENT", "CHANGE")
+	PrintText(b, "  %-8s %-18s %-14s %-12s %-12s %s\n", "SEV", "FAMILY", "SIGNAL", "BASELINE", "CURRENT", "CHANGE")
 	for _, finding := range findings {
 		signal, baseline, current, change := regressionTableValues(finding)
-		fmt.Fprintf(b, "  %-8s %-18s %-14s %-12s %-12s %s\n",
+		PrintText(b, "  %-8s %-18s %-14s %-12s %-12s %s\n",
 			finding.Severity,
 			tableFamilyColumn(finding.FamilyID),
 			signal,
@@ -144,7 +159,7 @@ func renderRegressionFindings(b *strings.Builder, findings []Finding) {
 			current,
 			change)
 		if finding.Recommendation != "" {
-			fmt.Fprintf(b, "  %-8s %s\n", "", finding.Recommendation)
+			PrintText(b, "  %-8s %s\n", "", finding.Recommendation)
 		}
 	}
 }

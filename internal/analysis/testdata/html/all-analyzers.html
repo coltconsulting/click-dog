@@ -1,0 +1,1867 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;; script-src &#39;sha256-ZjU9rSxotvpI3A1Db0JE1bD5Pl7GlXlmBMJx/yffWpo=&#39;; base-uri &#39;none&#39;; form-action &#39;none&#39;">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Query analysis: prod_cluster, 2026-09-12 06:40 to 07:40 UTC</title>
+<style>:root {
+  color-scheme: light dark;
+  --bg: #f7f5f1;
+  --surface: #ffffff;
+  --surface-2: #f1ede6;
+  --ink: #1c1813;
+  --ink-2: #5a544a;
+  --muted: #746d61;
+  --hair: #e4dfd6;
+  --axis: #a39c8f;
+  --accent: #965500;
+  --focus: #2e77e5;
+  --track: #dfe9f8;
+  --peer: #b8b2a7;
+  --rest: #d5d0c7;
+  --crit: #d03b3b;
+  --crit-text: #b52a2a;
+  --crit-bg: rgba(208, 59, 59, 0.08);
+  --warn: #fab219;
+  --warn-text: #8a5a00;
+  --warn-bg: rgba(250, 178, 25, 0.16);
+  --good: #0ca30c;
+  --good-text: #006300;
+  --info-bg: rgba(90, 84, 74, 0.08);
+  --band: rgba(28, 24, 19, 0.045);
+  --tip-bg: #1c1813;
+  --tip-ink: #f7f5f1;
+  --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0a0b0d;
+    --surface: #101217;
+    --surface-2: #161a21;
+    --ink: #e9ebee;
+    --ink-2: #a3aab5;
+    --muted: #868d99;
+    --hair: #23272f;
+    --axis: #7b8494;
+    --accent: #f2960c;
+    --focus: #3987e5;
+    --track: #1c2c44;
+    --peer: #5b6473;
+    --rest: #363d49;
+    --crit: #e04848;
+    --crit-text: #f07a7a;
+    --crit-bg: rgba(208, 59, 59, 0.16);
+    --warn-text: #fab219;
+    --warn-bg: rgba(250, 178, 25, 0.14);
+    --good-text: #35c035;
+    --info-bg: rgba(154, 161, 173, 0.12);
+    --band: rgba(233, 235, 238, 0.05);
+    --tip-bg: #e9ebee;
+    --tip-ink: #0a0b0d;
+  }
+}
+
+* { box-sizing: border-box; }
+html { scroll-padding-top: 16px; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); }
+a { color: var(--accent); }
+code, .mono { font-family: var(--mono); font-size: 12.5px; }
+h1, h2, h3, p, dl, dd { margin: 0; }
+h1 { font-size: 22px; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+h2 { font-size: 17px; font-weight: 600; }
+h3 { font-size: 15px; font-weight: 600; line-height: 1.35; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+:target { outline: 2px solid var(--focus); outline-offset: -2px; }
+.page { max-width: 1240px; margin: 0 auto; padding: 0 28px 48px; }
+
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 18px 0 14px; border-bottom: 1px solid var(--hair); }
+.brand { display: flex; align-items: baseline; gap: 10px; }
+.brand b { font-size: 16px; }
+.brand span { color: var(--ink-2); }
+.topbar nav { display: flex; flex-wrap: wrap; gap: 4px; }
+.topbar nav a { color: var(--ink-2); text-decoration: none; font-weight: 500; font-size: 13px; padding: 6px 10px; border-radius: 6px; }
+.topbar nav a:hover { background: var(--surface-2); color: var(--ink); }
+
+.report-head { padding: 26px 0 8px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, auto); gap: 20px 40px; align-items: end; }
+.report-head p { color: var(--ink-2); margin-top: 4px; max-width: 60ch; }
+.meta { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 18px; font-size: 12.5px; max-width: 470px; }
+.meta dt { color: var(--muted); }
+.meta dd { overflow-wrap: anywhere; }
+.meta .mono { font-size: 12px; }
+
+.notices { margin: 18px 0 0; padding: 12px 16px 12px 34px; background: var(--warn-bg); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
+
+section { margin-top: 40px; }
+.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 24px; flex-wrap: wrap; margin-bottom: 14px; }
+.section-head p { color: var(--ink-2); max-width: 72ch; }
+.card { background: var(--surface); border: 1px solid var(--hair); border-radius: 8px; }
+.empty { padding: 22px 18px; color: var(--ink-2); }
+
+.coverage { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--hair); overflow: hidden; }
+.coverage > div { background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.label { color: var(--ink-2); font-size: 12.5px; }
+.value { font-weight: 600; font-size: 20px; line-height: 1.15; }
+.value small { font-weight: 400; font-size: 13px; color: var(--muted); margin-left: 4px; }
+.note { color: var(--muted); font-size: 12px; }
+.ok { color: var(--good-text); }
+.ok::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--good); margin: 0 7px 2px 0; }
+.bad { color: var(--warn-text); }
+
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 40px; }
+.tile { padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.tile .value { font-size: 30px; }
+.tile.hot { border-color: var(--crit); box-shadow: inset 0 0 0 1px var(--crit); }
+
+.sev { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; padding: 2px 8px 2px 6px; border-radius: 999px; white-space: nowrap; text-decoration: none; }
+.sev svg { width: 10px; height: 10px; flex: none; }
+.sev.crit { color: var(--crit-text); background: var(--crit-bg); }
+.sev.warn { color: var(--warn-text); background: var(--warn-bg); }
+.sev.info { color: var(--ink-2); background: var(--info-bg); }
+
+.chart { padding: 18px 18px 14px; }
+.chart > p { color: var(--ink-2); font-size: 13px; max-width: 80ch; }
+.scroll { overflow-x: auto; }
+.strip { width: 100%; min-width: 760px; height: auto; display: block; margin-top: 8px; }
+.strip text { fill: var(--muted); font: 11px var(--sans); }
+.strip .rowlabel { fill: var(--ink); font-size: 12.5px; font-weight: 500; }
+.strip .medlabel { fill: var(--ink); font-weight: 600; }
+.strip .name { fill: var(--ink); font-family: var(--mono); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; }
+.strip .grid { stroke: var(--hair); }
+.strip .median { stroke: var(--ink); stroke-width: 1.5; }
+.strip .thr { stroke: var(--axis); }
+.strip .band { fill: var(--band); }
+.peer, .hollow { stroke: var(--surface); stroke-width: 1.5; fill: var(--peer); }
+.hollow { stroke: var(--ink-2); fill: var(--surface); }
+.unjudged { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.warning { stroke: var(--warn-text); stroke-width: 1.5; fill: var(--warn); }
+.critical { stroke: var(--surface); stroke-width: 1; fill: var(--crit); }
+[data-tip]:hover, .strip [tabindex]:focus { stroke: var(--focus); outline: none; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 12px; color: var(--ink-2); margin-top: 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend svg { width: 14px; height: 14px; flex: none; }
+
+.findings { display: grid; gap: 12px; }
+.finding { padding: 16px 18px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 12px 28px; }
+.finding.crit { border-color: var(--crit); }
+.finding header { grid-column: 1 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.finding header > :last-child { margin-left: auto; color: var(--ink-2); }
+.finding h3 { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.finding .body { display: flex; flex-direction: column; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.query { font: 12px/1.5 var(--mono); color: var(--ink-2); background: var(--surface-2); border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 170px; overflow-y: auto; }
+.rec, .drill { color: var(--ink-2); font-size: 13px; }
+.rec b { color: var(--ink); font-weight: 600; }
+.rec code, .drill code { background: var(--surface-2); padding: 2px 6px; border-radius: 5px; color: var(--ink); overflow-wrap: anywhere; }
+.drill code { display: block; margin-top: 4px; padding: 6px 10px; }
+
+.evidence { display: flex; flex-direction: column; gap: 12px; min-width: 0; font-size: 12.5px; }
+.evidence h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.evidence svg { display: block; width: 100%; overflow: visible; }
+.evidence svg text, .coverage svg text { fill: var(--muted); font: 10.5px var(--sans); }
+.pair { display: flex; justify-content: space-between; gap: 12px; }
+.pair b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.fine { color: var(--muted); font-size: 12px; line-height: 1.45; }
+.key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--ink-2); overflow-wrap: anywhere; }
+.key span { display: inline-flex; align-items: center; gap: 6px; }
+.key svg, .key i { width: 12px; height: 12px; flex: none; border-radius: 2px; }
+.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 14px; font-size: 12.5px; }
+.facts dt { color: var(--muted); overflow-wrap: anywhere; }
+.facts dd { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.focus { fill: var(--focus); background: var(--focus); }
+.fpeer { fill: var(--peer); background: var(--peer); }
+.frest { fill: var(--rest); background: var(--rest); }
+.seg { stroke: var(--surface); stroke-width: 2; }
+.track { fill: var(--track); }
+.ref { stroke: var(--ink); stroke-width: 2; }
+.ref.flag { stroke: var(--axis); }
+.ref.dash { stroke-dasharray: 3 2; stroke-width: 1.5; }
+.link { stroke: var(--focus); stroke-width: 2; }
+.base { stroke: var(--hair); }
+.start { fill: var(--surface); stroke: var(--ink-2); stroke-width: 2; }
+.evidence svg .num { fill: var(--ink); font-size: 12px; font-weight: 600; }
+
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th, td { padding: 9px 9px; text-align: left; border-bottom: 1px solid var(--hair); white-space: nowrap; vertical-align: top; }
+th { font-weight: 600; font-size: 12px; color: var(--ink-2); background: var(--surface-2); }
+.n { text-align: right; font-variant-numeric: tabular-nums; }
+.n i, .q { display: block; color: var(--muted); font-style: normal; font-size: 11.5px; }
+.q { font-family: var(--mono); max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--surface-2); }
+.chips { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+footer { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--hair); color: var(--muted); font-size: 12px; }
+
+#tip { position: fixed; z-index: 10; pointer-events: none; max-width: 340px; background: var(--tip-bg); color: var(--tip-ink); padding: 8px 10px; border-radius: 6px; font-size: 12px; line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); }
+#tip[hidden] { display: none; }
+
+@media (max-width: 900px) {
+  .page { padding: 0 16px 40px; }
+  .finding, .report-head { grid-template-columns: minmax(0, 1fr); }
+  .coverage, .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media print {
+  .topbar nav { display: none; }
+  .finding, .chart, tr { break-inside: avoid; }
+  .query { max-height: none; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="g-crit" viewBox="0 0 10 10"><path d="M5 .5l4.5 9h-9z" fill="currentColor"/></symbol>
+<symbol id="g-warn" viewBox="0 0 10 10"><path d="M5 .5L9.5 5 5 9.5.5 5z" fill="currentColor"/></symbol>
+<symbol id="g-info" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4.2" fill="currentColor"/></symbol>
+</defs></svg>
+<div class="page">
+<div class="topbar">
+<div class="brand"><b>click-dog</b> <span class="mono">analyze queries</span></div>
+<nav aria-label="Sections"><a href="#coverage">Coverage</a><a href="#resource-use">Resource use</a><a href="#findings">Findings</a><a href="#families">Families</a></nav>
+</div>
+<div class="report-head">
+<div><h1>Query analysis, last hour on prod_cluster</h1><p>7 findings across 38 query families. Most severe: Query family p95 read_rows is 35.4x peer median.</p></div>
+<dl class="meta"><dt>Window</dt><dd class="mono">2026-09-12 06:40 to 07:40 UTC</dd><dt>Host</dt><dd class="mono">ch-prod-01.example, cluster queries on</dd><dt>Config</dt><dd class="mono">/etc/click-dog/click-dog.yaml</dd><dt>Limits</dt><dd>at least 3 executions, up to 200 exact queries, users, clients, client hosts and tables shown</dd></dl>
+</div>
+<ul class="notices"><li>config: example warning</li></ul>
+
+<section id="coverage">
+<div class="section-head"><h2>Coverage</h2><p>The data the analyzers had. If something here is unavailable, fewer checks ran.</p></div>
+<div class="coverage card">
+<div><span class="label mono">normalized_query_hash</span><span class="value ok">Available</span><span class="note">Groups queries that differ only in their values.</span></div>
+<div><span class="label">Query families</span><span class="value ok">Available</span><span class="note">38 families from 39 exact queries.</span></div>
+<div><span class="label">Query spans sampled</span><span class="value">1,000</span><span class="note">Attribution and query ID coverage are measured on this sample.</span></div>
+<div><span class="label">Spans with a query ID</span><span class="value">72% <small>720 of 1,000</small></span><svg class="meter" width="100%" height="32" aria-hidden="true"><rect class="track" y="5" width="100%" height="8" rx="4"/><rect class="focus" y="5" width="72%" height="8" rx="4"/><line class="ref" x1="80%" x2="80%" y1="1" y2="17"/><text x="80%" y="29" text-anchor="end">80% threshold</text></svg></div>
+</div>
+</section>
+
+<div class="tiles">
+<div class="tile card hot"><span class="sev crit"><svg aria-hidden="true"><use href="#g-crit"/></svg>Critical</span><span class="value">1</span><span class="note">resource_hog 1</span></div>
+<div class="tile card"><span class="sev warn"><svg aria-hidden="true"><use href="#g-warn"/></svg>Warning</span><span class="value">5</span><span class="note">attribution_gap 1, coverage 1, resource_hog 2, skew 1</span></div>
+<div class="tile card"><span class="sev info"><svg aria-hidden="true"><use href="#g-info"/></svg>Info</span><span class="value">1</span><span class="note">skew 1</span></div>
+<div class="tile card"><span class="label">Families with a finding</span><span class="value">4 <small>of 38</small></span></div>
+</div>
+
+<section id="resource-use">
+<div class="section-head"><h2>Resource use by family</h2><p>Each mark is one query family, placed by its value divided by the median of the other families. Marks further right use more than their peers.</p></div>
+<div class="chart card">
+<h3>Ratio to peer median, 38 families</h3>
+<p>The resource_hog analyzer flags a family that reaches both the flag line and the metric's minimum.</p>
+<div class="scroll">
+<svg class="strip" viewBox="0 0 1040 266" role="group" aria-label="Ratio to peer median, 38 families, on four resource metrics. The families table lists every value.">
+<line class="grid" x1="269.2" x2="269.2" y1="26" y2="226"/><text x="269.2" y="242" text-anchor="middle">0.1x</text>
+<line class="grid" x1="373.9" x2="373.9" y1="26" y2="226"/><text x="373.9" y="242" text-anchor="middle">0.25x</text>
+<line class="grid" x1="453.1" x2="453.1" y1="26" y2="226"/><text x="453.1" y="242" text-anchor="middle">0.5x</text>
+<line class="median" x1="532.2" x2="532.2" y1="26" y2="226"/><text class="medlabel" x="532.2" y="242" text-anchor="middle">1x median</text>
+<line class="grid" x1="611.4" x2="611.4" y1="26" y2="226"/><text x="611.4" y="242" text-anchor="middle">2x</text>
+<line class="grid" x1="716.1" x2="716.1" y1="26" y2="226"/><text x="716.1" y="242" text-anchor="middle">5x</text>
+<line class="grid" x1="795.3" x2="795.3" y1="26" y2="226"/><text x="795.3" y="242" text-anchor="middle">10x</text>
+<line class="grid" x1="874.5" x2="874.5" y1="26" y2="226"/><text x="874.5" y="242" text-anchor="middle">20x</text>
+<line class="grid" x1="979.2" x2="979.2" y1="26" y2="226"/><text x="979.2" y="242" text-anchor="middle">50x</text>
+<text x="595" y="260" text-anchor="middle">ratio to peer median, log scale; anything below 0.05x is drawn on the left edge</text>
+<rect class="band" x="657.8" y="38" width="342.2" height="40"/>
+<line class="thr" x1="657.8" x2="657.8" y1="38" y2="78"/><line class="thr" x1="874.5" x2="874.5" y1="38" y2="78"/><text x="661.8" y="36">flag ≥ 3x</text><text x="878.5" y="36">critical ≥ 20x</text>
+<text class="rowlabel" x="0" y="50">p95 duration</text><text x="0" y="63">median of all 200 ms</text><text x="0" y="76">minimum to flag 1.00 s</text>
+<g data-tip-row="p95 duration">
+<circle class="peer" cx="208.6" cy="46" r="4.5" data-tip="qf_500f5c4f
+12 ms, 0.06x"/>
+<circle class="peer" cx="453.1" cy="60.8" r="4.5" data-tip="qf_3cb67e29
+102 ms, 0.50x"/>
+<circle class="peer" cx="419.4" cy="51.7" r="4.5" data-tip="qf_cdde5b15
+76 ms, 0.37x"/>
+<circle class="peer" cx="478.1" cy="66.5" r="4.5" data-tip="qf_e137393b
+127 ms, 0.62x"/>
+<circle class="peer" cx="619.6" cy="57.3" r="4.5" data-tip="qf_5f063802
+419 ms, 2.1x"/>
+<circle class="peer" cx="444.9" cy="48.2" r="4.5" data-tip="qf_725f1628
+95 ms, 0.47x"/>
+<circle class="peer" cx="586.3" cy="63" r="4.5" data-tip="qf_f02e14ee
+313 ms, 1.6x"/>
+<circle class="peer" cx="411.7" cy="53.8" r="4.5" data-tip="qf_0386f314
+71 ms, 0.35x"/>
+<circle class="peer" cx="570.7" cy="68.7" r="4.5" data-tip="qf_5b7f44ed
+273 ms, 1.4x"/>
+<circle class="peer" cx="553.1" cy="59.5" r="4.5" data-tip="qf_8155f1da
+234 ms, 1.2x"/>
+<circle class="peer" cx="612" cy="50.3" r="4.5" data-tip="qf_94aed001
+392 ms, 2.0x"/>
+<circle class="peer" cx="514.7" cy="65.2" r="4.5" data-tip="qf_127dcec7
+175 ms, 0.86x"/>
+<circle class="peer" cx="578.4" cy="56" r="4.5" data-tip="qf_25d6aced
+292 ms, 1.5x"/>
+<circle class="peer" cx="545" cy="46.8" r="4.5" data-tip="qf_b6fe89da
+218 ms, 1.1x"/>
+<circle class="peer" cx="506.6" cy="61.7" r="4.5" data-tip="qf_482666c6
+163 ms, 0.80x"/>
+<circle class="peer" cx="473.5" cy="52.5" r="4.5" data-tip="qf_d94e43b3
+122 ms, 0.60x"/>
+<circle class="peer" cx="537.4" cy="67.3" r="4.5" data-tip="qf_eca721d9
+204 ms, 1.0x"/>
+<circle class="peer" cx="440" cy="58.2" r="4.5" data-tip="qf_6a76209f
+91 ms, 0.45x"/>
+<circle class="peer" cx="498.6" cy="49" r="4.5" data-tip="qf_7dcefec6
+152 ms, 0.75x"/>
+<circle class="peer" cx="406.7" cy="63.8" r="4.5" data-tip="qf_fb9dfd8c
+68 ms, 0.33x"/>
+<circle class="peer" cx="465.8" cy="54.7" r="4.5" data-tip="qf_0ef6dbb2
+114 ms, 0.56x"/>
+<circle class="peer" cx="607" cy="69.5" r="4.5" data-tip="qf_8cc5da78
+375 ms, 1.9x"/>
+<circle class="peer" cx="432.2" cy="60.3" r="4.5" data-tip="qf_a01eb89f
+85 ms, 0.42x"/>
+<circle class="peer" cx="632.5" cy="51.2" r="4.5" data-tip="qf_3146958b
+469 ms, 2.4x"/>
+<circle class="peer" cx="599.1" cy="66" r="4.5" data-tip="qf_c26e7277
+350 ms, 1.8x"/>
+<circle class="hollow" cx="687.7" cy="56.8" r="4.5" data-tip="qf_d5c7509e
+760 ms, 3.9x
+under the 1.00 s minimum, so not flagged"/>
+<circle class="peer" cx="603.9" cy="47.7" r="4.5" data-tip="qf_ca576800
+365 ms, 1.9x"/>
+<circle class="peer" cx="566" cy="62.5" r="4.5" data-tip="qf_53964f64
+262 ms, 1.3x"/>
+<circle class="peer" cx="624.7" cy="53.3" r="4.5" data-tip="qf_66ef2d8a
+438 ms, 2.2x"/>
+<circle class="peer" cx="527.1" cy="68.2" r="4.5" data-tip="qf_e4be2c50
+195 ms, 0.96x"/>
+<circle class="peer" cx="591.3" cy="59" r="4.5" data-tip="qf_f8170a77
+327 ms, 1.7x"/>
+<circle class="peer" cx="494" cy="49.8" r="4.5" data-tip="qf_75e6093d
+146 ms, 0.72x"/>
+<circle class="peer" cx="557.9" cy="64.7" r="4.5" data-tip="qf_893ee763
+244 ms, 1.3x"/>
+<circle class="peer" cx="460.6" cy="55.5" r="4.5" data-tip="qf_070de629
+109 ms, 0.53x"/>
+<circle class="peer" cx="519.2" cy="61.1" r="4.5" data-tip="qf_1a66c450
+182 ms, 0.89x"/>
+<circle class="peer" cx="485.9" cy="66.8" r="4.5" data-tip="qf_ab8ea13c
+136 ms, 0.67x"/>
+<path class="warning" d="M755.8 52l6 6l-6 6l-6-6z" tabindex="0" role="img" aria-label="p95 duration: qf_449f73b1
+1.38 s, 7.1x the peer median of 195 ms
+warning" data-tip="qf_449f73b1
+1.38 s, 7.1x the peer median of 195 ms
+warning"/>
+<path class="critical" d="M898.7 52l6 11h-12z" tabindex="0" role="img" aria-label="p95 duration: qf_bee77f63
+4.82 s, 24.7x the peer median of 195 ms
+critical" data-tip="qf_bee77f63
+4.82 s, 24.7x the peer median of 195 ms
+critical"/>
+</g><text class="name" x="909.7" y="62">qf_bee77f63</text>
+<rect class="band" x="716.1" y="86" width="283.9" height="40"/>
+<line class="thr" x1="716.1" x2="716.1" y1="86" y2="126"/><line class="thr" x1="874.5" x2="874.5" y1="86" y2="126"/><text x="720.1" y="84">flag ≥ 5x</text>
+<text class="rowlabel" x="0" y="98">p95 read_rows</text><text x="0" y="111">median of all 165K</text><text x="0" y="124">minimum to flag 1.0M</text>
+<g data-tip-row="p95 read_rows">
+<circle class="peer" cx="190" cy="94" r="4.5" data-tip="qf_500f5c4f
+1.2K, &lt;0.01x"/>
+<circle class="peer" cx="487.4" cy="108.8" r="4.5" data-tip="qf_3cb67e29
+114K, 0.68x"/>
+<circle class="peer" cx="563.8" cy="99.7" r="4.5" data-tip="qf_cdde5b15
+193K, 1.3x"/>
+<circle class="peer" cx="469.5" cy="114.5" r="4.5" data-tip="qf_e137393b
+97K, 0.58x"/>
+<circle class="peer" cx="624.2" cy="105.3" r="4.5" data-tip="qf_5f063802
+328K, 2.2x"/>
+<circle class="peer" cx="543.4" cy="96.2" r="4.5" data-tip="qf_725f1628
+165K, 1.1x"/>
+<circle class="peer" cx="440.3" cy="111" r="4.5" data-tip="qf_f02e14ee
+75K, 0.45x"/>
+<circle class="peer" cx="606.4" cy="101.8" r="4.5" data-tip="qf_0386f314
+281K, 1.9x"/>
+<circle class="peer" cx="190" cy="116.7" r="4.5" data-tip="qf_5b7f44ed
+reads no rows"/>
+<circle class="peer" cx="500.7" cy="107.5" r="4.5" data-tip="qf_8155f1da
+128K, 0.76x"/>
+<circle class="peer" cx="422.4" cy="98.3" r="4.5" data-tip="qf_94aed001
+65K, 0.38x"/>
+<circle class="peer" cx="577.1" cy="113.2" r="4.5" data-tip="qf_127dcec7
+217K, 1.5x"/>
+<circle class="peer" cx="482.9" cy="104" r="4.5" data-tip="qf_25d6aced
+110K, 0.65x"/>
+<circle class="peer" cx="559.3" cy="94.8" r="4.5" data-tip="qf_b6fe89da
+186K, 1.3x"/>
+<circle class="peer" cx="619.8" cy="109.7" r="4.5" data-tip="qf_482666c6
+316K, 2.2x"/>
+<circle class="peer" cx="435.8" cy="100.5" r="4.5" data-tip="qf_d94e43b3
+73K, 0.43x"/>
+<circle class="peer" cx="601.9" cy="115.3" r="4.5" data-tip="qf_eca721d9
+270K, 1.8x"/>
+<circle class="peer" cx="496.3" cy="106.2" r="4.5" data-tip="qf_6a76209f
+123K, 0.73x"/>
+<circle class="peer" cx="418" cy="97" r="4.5" data-tip="qf_7dcefec6
+62K, 0.37x"/>
+<circle class="peer" cx="572.7" cy="111.8" r="4.5" data-tip="qf_fb9dfd8c
+209K, 1.4x"/>
+<circle class="peer" cx="478.4" cy="102.7" r="4.5" data-tip="qf_0ef6dbb2
+105K, 0.62x"/>
+<circle class="peer" cx="633.2" cy="117.5" r="4.5" data-tip="qf_8cc5da78
+355K, 2.4x"/>
+<circle class="peer" cx="554.9" cy="108.3" r="4.5" data-tip="qf_a01eb89f
+179K, 1.2x"/>
+<circle class="peer" cx="615.3" cy="99.2" r="4.5" data-tip="qf_3146958b
+304K, 2.1x"/>
+<circle class="peer" cx="431.4" cy="114" r="4.5" data-tip="qf_c26e7277
+70K, 0.41x"/>
+<circle class="peer" cx="597.5" cy="104.8" r="4.5" data-tip="qf_d5c7509e
+260K, 1.8x"/>
+<circle class="peer" cx="465.1" cy="95.7" r="4.5" data-tip="qf_ca576800
+94K, 0.56x"/>
+<circle class="peer" cx="491.8" cy="110.5" r="4.5" data-tip="qf_53964f64
+118K, 0.70x"/>
+<circle class="peer" cx="413.5" cy="101.3" r="4.5" data-tip="qf_66ef2d8a
+60K, 0.35x"/>
+<circle class="peer" cx="568.2" cy="116.2" r="4.5" data-tip="qf_e4be2c50
+201K, 1.4x"/>
+<circle class="peer" cx="474" cy="107" r="4.5" data-tip="qf_f8170a77
+101K, 0.60x"/>
+<circle class="peer" cx="628.7" cy="97.8" r="4.5" data-tip="qf_75e6093d
+341K, 2.3x"/>
+<circle class="peer" cx="550.4" cy="112.7" r="4.5" data-tip="qf_893ee763
+172K, 1.2x"/>
+<circle class="peer" cx="444.7" cy="103.5" r="4.5" data-tip="qf_070de629
+78K, 0.46x"/>
+<circle class="peer" cx="610.9" cy="109.1" r="4.5" data-tip="qf_1a66c450
+292K, 2.0x"/>
+<circle class="peer" cx="426.9" cy="114.8" r="4.5" data-tip="qf_ab8ea13c
+67K, 0.40x"/>
+<path class="warning" d="M790 100l6 6l-6 6l-6-6z" tabindex="0" role="img" aria-label="p95 read_rows: qf_449f73b1
+1.4M, 9.5x the peer median of 147K
+warning" data-tip="qf_449f73b1
+1.4M, 9.5x the peer median of 147K
+warning"/>
+<path class="critical" d="M939.9 100l6 11h-12z" tabindex="0" role="img" aria-label="p95 read_rows: qf_bee77f63
+5.2M, 35.4x the peer median of 147K
+critical" data-tip="qf_bee77f63
+5.2M, 35.4x the peer median of 147K
+critical"/>
+</g><text class="name" x="950.9" y="110">qf_bee77f63</text>
+<rect class="band" x="716.1" y="134" width="283.9" height="40"/>
+<line class="thr" x1="716.1" x2="716.1" y1="134" y2="174"/><line class="thr" x1="874.5" x2="874.5" y1="134" y2="174"/>
+<text class="rowlabel" x="0" y="146">p95 read_bytes</text><text x="0" y="159">median of all 18 MiB</text><text x="0" y="172">minimum to flag 128 MiB</text>
+<g data-tip-row="p95 read_bytes">
+<circle class="peer" cx="190" cy="142" r="4.5" data-tip="qf_500f5c4f
+96 KiB, &lt;0.01x"/>
+<circle class="peer" cx="494" cy="156.8" r="4.5" data-tip="qf_3cb67e29
+14 MiB, 0.72x"/>
+<circle class="peer" cx="568.7" cy="147.7" r="4.5" data-tip="qf_cdde5b15
+23 MiB, 1.4x"/>
+<circle class="peer" cx="476.2" cy="162.5" r="4.5" data-tip="qf_e137393b
+12 MiB, 0.61x"/>
+<circle class="peer" cx="629.2" cy="153.3" r="4.5" data-tip="qf_5f063802
+39 MiB, 2.3x"/>
+<circle class="peer" cx="550.9" cy="144.2" r="4.5" data-tip="qf_725f1628
+20 MiB, 1.2x"/>
+<circle class="peer" cx="446.9" cy="159" r="4.5" data-tip="qf_f02e14ee
+9.0 MiB, 0.47x"/>
+<circle class="peer" cx="611.3" cy="149.8" r="4.5" data-tip="qf_0386f314
+34 MiB, 2.0x"/>
+<circle class="peer" cx="190" cy="164.7" r="4.5" data-tip="qf_5b7f44ed
+reads no bytes"/>
+<circle class="peer" cx="507.4" cy="155.5" r="4.5" data-tip="qf_8155f1da
+15 MiB, 0.80x"/>
+<circle class="peer" cx="429.1" cy="146.3" r="4.5" data-tip="qf_94aed001
+7.7 MiB, 0.41x"/>
+<circle class="peer" cx="582.1" cy="161.2" r="4.5" data-tip="qf_127dcec7
+26 MiB, 1.5x"/>
+<circle class="peer" cx="489.5" cy="152" r="4.5" data-tip="qf_25d6aced
+13 MiB, 0.69x"/>
+<circle class="peer" cx="564.3" cy="142.8" r="4.5" data-tip="qf_b6fe89da
+22 MiB, 1.3x"/>
+<circle class="peer" cx="624.7" cy="157.7" r="4.5" data-tip="qf_482666c6
+38 MiB, 2.2x"/>
+<circle class="peer" cx="442.4" cy="148.5" r="4.5" data-tip="qf_d94e43b3
+8.7 MiB, 0.46x"/>
+<circle class="peer" cx="606.9" cy="163.3" r="4.5" data-tip="qf_eca721d9
+32 MiB, 1.9x"/>
+<circle class="peer" cx="502.9" cy="154.2" r="4.5" data-tip="qf_6a76209f
+15 MiB, 0.77x"/>
+<circle class="peer" cx="424.6" cy="145" r="4.5" data-tip="qf_7dcefec6
+7.4 MiB, 0.39x"/>
+<circle class="peer" cx="577.6" cy="159.8" r="4.5" data-tip="qf_fb9dfd8c
+25 MiB, 1.5x"/>
+<circle class="peer" cx="485.1" cy="150.7" r="4.5" data-tip="qf_0ef6dbb2
+13 MiB, 0.66x"/>
+<circle class="peer" cx="638.1" cy="165.5" r="4.5" data-tip="qf_8cc5da78
+43 MiB, 2.5x"/>
+<circle class="peer" cx="559.8" cy="156.3" r="4.5" data-tip="qf_a01eb89f
+21 MiB, 1.3x"/>
+<circle class="peer" cx="620.3" cy="147.2" r="4.5" data-tip="qf_3146958b
+36 MiB, 2.2x"/>
+<circle class="peer" cx="438" cy="162" r="4.5" data-tip="qf_c26e7277
+8.4 MiB, 0.44x"/>
+<circle class="peer" cx="602.4" cy="152.8" r="4.5" data-tip="qf_d5c7509e
+31 MiB, 1.8x"/>
+<circle class="peer" cx="471.7" cy="143.7" r="4.5" data-tip="qf_ca576800
+11 MiB, 0.59x"/>
+<circle class="peer" cx="498.4" cy="158.5" r="4.5" data-tip="qf_53964f64
+14 MiB, 0.74x"/>
+<circle class="peer" cx="420.1" cy="149.3" r="4.5" data-tip="qf_66ef2d8a
+7.2 MiB, 0.37x"/>
+<circle class="peer" cx="573.2" cy="164.2" r="4.5" data-tip="qf_e4be2c50
+24 MiB, 1.4x"/>
+<circle class="peer" cx="480.6" cy="155" r="4.5" data-tip="qf_f8170a77
+12 MiB, 0.64x"/>
+<circle class="peer" cx="633.6" cy="145.8" r="4.5" data-tip="qf_75e6093d
+41 MiB, 2.4x"/>
+<circle class="peer" cx="555.3" cy="160.7" r="4.5" data-tip="qf_893ee763
+21 MiB, 1.2x"/>
+<circle class="peer" cx="451.3" cy="151.5" r="4.5" data-tip="qf_070de629
+9.4 MiB, 0.49x"/>
+<circle class="peer" cx="615.8" cy="157.1" r="4.5" data-tip="qf_1a66c450
+35 MiB, 2.1x"/>
+<circle class="peer" cx="537" cy="148" r="4.5" data-tip="qf_449f73b1
+18 MiB, 1.0x"/>
+<circle class="peer" cx="433.5" cy="162.8" r="4.5" data-tip="qf_ab8ea13c
+8.0 MiB, 0.42x"/>
+<path class="critical" d="M897.4 148l6 11h-12z" tabindex="0" role="img" aria-label="p95 read_bytes: qf_bee77f63
+412 MiB, 24.4x the peer median of 17 MiB
+critical" data-tip="qf_bee77f63
+412 MiB, 24.4x the peer median of 17 MiB
+critical"/>
+</g><text class="name" x="908.4" y="158">qf_bee77f63</text>
+<rect class="band" x="657.8" y="182" width="342.2" height="40"/>
+<line class="thr" x1="657.8" x2="657.8" y1="182" y2="222"/><line class="thr" x1="874.5" x2="874.5" y1="182" y2="222"/><text x="661.8" y="180">flag ≥ 3x</text>
+<text class="rowlabel" x="0" y="194">max memory</text><text x="0" y="207">median of all 94 MiB</text><text x="0" y="220">minimum to flag 512 MiB</text>
+<g data-tip-row="max memory">
+<circle class="peer" cx="190" cy="190" r="4.5" data-tip="qf_500f5c4f
+4.0 MiB, 0.04x"/>
+<circle class="peer" cx="485.8" cy="204.8" r="4.5" data-tip="qf_3cb67e29
+63 MiB, 0.67x"/>
+<circle class="peer" cx="499.4" cy="195.7" r="4.5" data-tip="qf_cdde5b15
+71 MiB, 0.75x"/>
+<circle class="peer" cx="489.6" cy="210.5" r="4.5" data-tip="qf_e137393b
+65 MiB, 0.69x"/>
+<circle class="peer" cx="629.1" cy="201.3" r="4.5" data-tip="qf_5f063802
+217 MiB, 2.3x"/>
+<circle class="peer" cx="503.2" cy="192.2" r="4.5" data-tip="qf_725f1628
+73 MiB, 0.78x"/>
+<circle class="peer" cx="526.5" cy="207" r="4.5" data-tip="qf_f02e14ee
+90 MiB, 0.95x"/>
+<circle class="peer" cx="516.8" cy="197.8" r="4.5" data-tip="qf_0386f314
+82 MiB, 0.87x"/>
+<circle class="peer" cx="563.2" cy="212.7" r="4.5" data-tip="qf_5b7f44ed
+122 MiB, 1.3x"/>
+<circle class="peer" cx="542" cy="203.5" r="4.5" data-tip="qf_8155f1da
+101 MiB, 1.1x"/>
+<circle class="peer" cx="530.3" cy="194.3" r="4.5" data-tip="qf_94aed001
+93 MiB, 0.98x"/>
+<circle class="peer" cx="555.6" cy="209.2" r="4.5" data-tip="qf_127dcec7
+114 MiB, 1.2x"/>
+<circle class="peer" cx="545.8" cy="200" r="4.5" data-tip="qf_25d6aced
+105 MiB, 1.1x"/>
+<circle class="peer" cx="559.4" cy="190.8" r="4.5" data-tip="qf_b6fe89da
+118 MiB, 1.3x"/>
+<circle class="peer" cx="572.9" cy="205.7" r="4.5" data-tip="qf_482666c6
+133 MiB, 1.4x"/>
+<circle class="peer" cx="470.4" cy="196.5" r="4.5" data-tip="qf_d94e43b3
+55 MiB, 0.58x"/>
+<circle class="peer" cx="576.8" cy="211.3" r="4.5" data-tip="qf_eca721d9
+137 MiB, 1.5x"/>
+<circle class="peer" cx="483.9" cy="202.2" r="4.5" data-tip="qf_6a76209f
+62 MiB, 0.66x"/>
+<circle class="peer" cx="474.2" cy="193" r="4.5" data-tip="qf_7dcefec6
+57 MiB, 0.60x"/>
+<circle class="peer" cx="497.5" cy="207.8" r="4.5" data-tip="qf_fb9dfd8c
+70 MiB, 0.74x"/>
+<circle class="peer" cx="487.7" cy="198.7" r="4.5" data-tip="qf_0ef6dbb2
+64 MiB, 0.68x"/>
+<circle class="peer" cx="627.2" cy="213.5" r="4.5" data-tip="qf_8cc5da78
+213 MiB, 2.3x"/>
+<circle class="peer" cx="501.3" cy="204.3" r="4.5" data-tip="qf_a01eb89f
+72 MiB, 0.76x"/>
+<circle class="peer" cx="631" cy="195.2" r="4.5" data-tip="qf_3146958b
+220 MiB, 2.4x"/>
+<circle class="peer" cx="528.4" cy="210" r="4.5" data-tip="qf_c26e7277
+91 MiB, 0.97x"/>
+<circle class="peer" cx="518.7" cy="200.8" r="4.5" data-tip="qf_d5c7509e
+84 MiB, 0.89x"/>
+<circle class="peer" cx="543.9" cy="206.5" r="4.5" data-tip="qf_53964f64
+103 MiB, 1.1x"/>
+<circle class="peer" cx="534.2" cy="197.3" r="4.5" data-tip="qf_66ef2d8a
+94 MiB, 1.0x"/>
+<circle class="peer" cx="557.5" cy="212.2" r="4.5" data-tip="qf_e4be2c50
+116 MiB, 1.2x"/>
+<circle class="peer" cx="547.7" cy="203" r="4.5" data-tip="qf_f8170a77
+106 MiB, 1.1x"/>
+<circle class="peer" cx="571" cy="193.8" r="4.5" data-tip="qf_75e6093d
+130 MiB, 1.4x"/>
+<circle class="peer" cx="561.3" cy="208.7" r="4.5" data-tip="qf_893ee763
+120 MiB, 1.3x"/>
+<circle class="peer" cx="468.4" cy="199.5" r="4.5" data-tip="qf_070de629
+54 MiB, 0.57x"/>
+<circle class="peer" cx="574.8" cy="205.1" r="4.5" data-tip="qf_1a66c450
+135 MiB, 1.5x"/>
+<circle class="peer" cx="505.1" cy="196" r="4.5" data-tip="qf_449f73b1
+74 MiB, 0.79x"/>
+<circle class="peer" cx="472.3" cy="210.8" r="4.5" data-tip="qf_ab8ea13c
+56 MiB, 0.59x"/>
+<path class="warning" d="M752.8 196l6 6l-6 6l-6-6z" tabindex="0" role="img" aria-label="max memory: qf_ca576800
+640 MiB, 6.9x the peer median of 93 MiB
+warning" data-tip="qf_ca576800
+640 MiB, 6.9x the peer median of 93 MiB
+warning"/>
+<path class="critical" d="M879.8 196l6 11h-12z" tabindex="0" role="img" aria-label="max memory: qf_bee77f63
+1.9 GiB, 20.9x the peer median of 93 MiB
+critical" data-tip="qf_bee77f63
+1.9 GiB, 20.9x the peer median of 93 MiB
+critical"/>
+</g><text class="name" x="890.8" y="206">qf_bee77f63</text>
+</svg>
+</div>
+<div class="legend">
+<span><svg viewBox="0 0 14 14"><circle class="peer" cx="7" cy="7" r="4.5"/></svg>not flagged</span>
+<span><svg viewBox="0 0 14 14"><circle class="hollow" cx="7" cy="7" r="4.5"/></svg>past the flag line but under the minimum, not flagged</span>
+<span><svg viewBox="0 0 14 14"><path class="unjudged" d="M3 3l8 8m0-8l-8 8"/></svg>too few families to judge</span>
+<span><svg viewBox="0 0 14 14"><path class="warning" d="M7 1l6 6-6 6-6-6z"/></svg>warning</span>
+<span><svg viewBox="0 0 14 14"><path class="critical" d="M7 1l6 11h-12z"/></svg>critical</span>
+</div>
+</div>
+</section>
+
+<section id="findings">
+<div class="section-head"><h2>7 findings</h2><p>Most severe first. A card about a query family has a command that lists recent runs of the query, slowest first. It searches back from the time it is run, so an older page needs a longer --lookback.</p></div>
+<div class="findings">
+<article class="finding card crit" id="f1">
+<header><span class="sev crit"><svg aria-hidden="true"><use href="#g-crit"/></svg>Critical</span><span>resource_hog</span><span class="mono"><a href="#q35">qf_bee77f630b34f6f3</a></span></header>
+<h3>Query family p95 read_rows is 35.4x peer median</h3>
+<div class="body">
+<p>p95 read_rows is 35.4x the peer-family median in this window (4 metrics above threshold).</p>
+<div class="query">SELECT user_id, count() FROM analytics.events WHERE event_date &gt;= ? AND event_date &lt; ? AND country IN (?) GROUP BY user_id ORDER BY count() DESC LIMIT ?</div>
+<p class="rec"><b>Next:</b> Inspect predicates, partition pruning, joins, and table access pattern for this family, and check whether it is expected batch/reporting workload.</p>
+<div class="drill">List recent runs <code>click-dog analyze trace --config /etc/click-dog/click-dog.yaml --lookback 1h --normalized-query-hash 87109000609763</code><span class="fine">One of 2 exact queries in this family.</span></div>
+</div>
+<div class="evidence">
+<h4>Family value against peer median</h4>
+<div><div class="pair"><span>p95 duration</span><b>4.82 s</b></div>
+<svg height="18" aria-hidden="true"><rect class="focus" x="0" y="3" width="87%" height="12" rx="2"/><line class="ref flag" x1="18%" x2="18%" y1="0" y2="18"/><line class="ref" x1="3.5%" x2="3.5%" y1="0" y2="18"/></svg>
+<div class="fine">24.7x the peer median of 195 ms. Flagged at 3x (585 ms) and at least 1.00 s.</div></div>
+<div><div class="pair"><span>p95 read_rows</span><b>5.2M</b></div>
+<svg height="18" aria-hidden="true"><rect class="focus" x="0" y="3" width="87%" height="12" rx="2"/><line class="ref flag" x1="16.7%" x2="16.7%" y1="0" y2="18"/><line class="ref" x1="2.5%" x2="2.5%" y1="0" y2="18"/></svg>
+<div class="fine">35.4x the peer median of 147K. Flagged at 5x (733K) and at least 1.0M.</div></div>
+<div><div class="pair"><span>p95 read_bytes</span><b>412 MiB</b></div>
+<svg height="18" aria-hidden="true"><rect class="focus" x="0" y="3" width="87%" height="12" rx="2"/><line class="ref flag" x1="27%" x2="27%" y1="0" y2="18"/><line class="ref" x1="3.6%" x2="3.6%" y1="0" y2="18"/></svg>
+<div class="fine">24.4x the peer median of 17 MiB. Flagged at 5x (84 MiB) and at least 128 MiB.</div></div>
+<div><div class="pair"><span>max memory</span><b>1.9 GiB</b></div>
+<svg height="18" aria-hidden="true"><rect class="focus" x="0" y="3" width="87%" height="12" rx="2"/><line class="ref flag" x1="22.9%" x2="22.9%" y1="0" y2="18"/><line class="ref" x1="4.2%" x2="4.2%" y1="0" y2="18"/></svg>
+<div class="fine">20.9x the peer median of 93 MiB. Flagged at 3x (279 MiB) and at least 512 MiB.</div></div>
+<div class="key"><span><i class="focus"></i>this family</span><span><svg viewBox="0 0 12 12"><line class="ref" x1="6" x2="6" y1="0" y2="12"/></svg>peer median</span><span><svg viewBox="0 0 12 12"><line class="ref flag" x1="6" x2="6" y1="0" y2="12"/></svg>flagged from here</span></div>
+</div>
+</article>
+<article class="finding card" id="f2">
+<header><span class="sev warn"><svg aria-hidden="true"><use href="#g-warn"/></svg>Warning</span><span>attribution_gap</span><span class="mono"><a href="#q37">qf_449f73b1ddae24ac</a></span></header>
+<h3>Query family has low log_comment app and query_name attribution</h3>
+<div class="body">
+<p>12% of 240 sampled spans carry log_comment.app and 0% carry log_comment.query_name.</p>
+<div class="query">INSERT INTO analytics.daily_rollup SELECT toDate(ts), country, uniqExact(user_id) FROM analytics.events WHERE ts &gt;= ? AND ts &lt; ? GROUP BY ?, ?</div>
+<p class="rec"><b>Next:</b> Add or standardize ClickHouse client log_comment tagging (app, query_name) for the owning service so this family can be routed to an owner.</p>
+<div class="drill">List recent runs <code>click-dog analyze trace --config /etc/click-dog/click-dog.yaml --lookback 1h --normalized-query-hash 95028000665196</code></div>
+</div>
+<div class="evidence">
+<h4>Tagged spans, of 240 sampled</h4>
+<div><div class="pair"><span>log_comment.app</span><b>12.1%</b></div><svg class="meter" width="100%" height="32" aria-hidden="true"><rect class="track" y="5" width="100%" height="8" rx="4"/><rect class="focus" y="5" width="12.1%" height="8" rx="4"/><line class="ref" x1="50%" x2="50%" y1="1" y2="17"/><text x="50%" y="29" text-anchor="middle">50% threshold</text></svg><div class="fine">29 of 240 sampled spans have log_comment.app</div></div>
+<div><div class="pair"><span>log_comment.query_name</span><b>0%</b></div><svg class="meter" width="100%" height="32" aria-hidden="true"><rect class="track" y="5" width="100%" height="8" rx="4"/><rect class="focus" y="5" width="0%" height="8" rx="4"/><line class="ref" x1="50%" x2="50%" y1="1" y2="17"/><text x="50%" y="29" text-anchor="middle">50% threshold</text></svg><div class="fine">0 of 240 sampled spans have log_comment.query_name</div></div>
+</div>
+</article>
+<article class="finding card" id="f3">
+<header><span class="sev warn"><svg aria-hidden="true"><use href="#g-warn"/></svg>Warning</span><span>coverage</span><span class="mono">whole window</span></header>
+<h3>Low clickhouse.query_id span coverage</h3>
+<div class="body">
+<p>Only 72.0% of 1000 sampled query spans carry clickhouse.query_id, limiting query_log enrichment and attribution analysis.</p>
+<p class="rec"><b>Next:</b> Run <code>click-dog check</code> and verify OpenTelemetry trace propagation so ClickHouse records query_id on query spans.</p>
+</div>
+<div class="evidence">
+<h4>Sampled spans with a query ID</h4>
+<div><div class="pair"><span>clickhouse.query_id</span><b>72%</b></div><svg class="meter" width="100%" height="32" aria-hidden="true"><rect class="track" y="5" width="100%" height="8" rx="4"/><rect class="focus" y="5" width="72%" height="8" rx="4"/><line class="ref" x1="80%" x2="80%" y1="1" y2="17"/><text x="80%" y="29" text-anchor="end">80% threshold</text></svg><div class="fine">720 of 1,000 sampled query spans have clickhouse.query_id</div></div>
+</div>
+</article>
+<article class="finding card" id="f4">
+<header><span class="sev warn"><svg aria-hidden="true"><use href="#g-warn"/></svg>Warning</span><span>resource_hog</span><span class="mono"><a href="#q37">qf_449f73b1ddae24ac</a></span></header>
+<h3>Query family p95 read_rows is 9.5x peer median</h3>
+<div class="body">
+<p>p95 read_rows is 9.5x the peer-family median in this window (2 metrics above threshold).</p>
+<div class="query">INSERT INTO analytics.daily_rollup SELECT toDate(ts), country, uniqExact(user_id) FROM analytics.events WHERE ts &gt;= ? AND ts &lt; ? GROUP BY ?, ?</div>
+<p class="rec"><b>Next:</b> Inspect predicates, partition pruning, joins, and table access pattern for this family, and check whether it is expected batch/reporting workload.</p>
+<div class="drill">List recent runs <code>click-dog analyze trace --config /etc/click-dog/click-dog.yaml --lookback 1h --normalized-query-hash 95028000665196</code></div>
+</div>
+<div class="evidence">
+<h4>Family value against peer median</h4>
+<div><div class="pair"><span>p95 duration</span><b>1.38 s</b></div>
+<svg height="18" aria-hidden="true"><rect class="focus" x="0" y="3" width="87%" height="12" rx="2"/><line class="ref flag" x1="63%" x2="63%" y1="0" y2="18"/><line class="ref" x1="12.3%" x2="12.3%" y1="0" y2="18"/></svg>
+<div class="fine">7.1x the peer median of 195 ms. Flagged at 3x (585 ms) and at least 1.00 s.</div></div>
+<div><div class="pair"><span>p95 read_rows</span><b>1.4M</b></div>
+<svg height="18" aria-hidden="true"><rect class="focus" x="0" y="3" width="87%" height="12" rx="2"/><line class="ref flag" x1="62.1%" x2="62.1%" y1="0" y2="18"/><line class="ref" x1="9.1%" x2="9.1%" y1="0" y2="18"/></svg>
+<div class="fine">9.5x the peer median of 147K. Flagged at 5x (733K) and at least 1.0M.</div></div>
+<div class="key"><span><i class="focus"></i>this family</span><span><svg viewBox="0 0 12 12"><line class="ref" x1="6" x2="6" y1="0" y2="12"/></svg>peer median</span><span><svg viewBox="0 0 12 12"><line class="ref flag" x1="6" x2="6" y1="0" y2="12"/></svg>flagged from here</span></div>
+</div>
+</article>
+<article class="finding card" id="f5">
+<header><span class="sev warn"><svg aria-hidden="true"><use href="#g-warn"/></svg>Warning</span><span>resource_hog</span><span class="mono"><a href="#q27">qf_ca576800b0275265</a></span></header>
+<h3>Query family max memory_usage is 6.9x peer median</h3>
+<div class="body">
+<p>max memory_usage is 6.9x the peer-family median in this window (1 metric above threshold).</p>
+<div class="query">SELECT * FROM analytics.sessions FINAL WHERE session_id IN (SELECT session_id FROM analytics.events WHERE ts &gt;= ? AND user_id = ?)</div>
+<p class="rec"><b>Next:</b> Inspect predicates, partition pruning, joins, and table access pattern for this family, and check whether it is expected batch/reporting workload.</p>
+<div class="drill">List recent runs <code>click-dog analyze trace --config /etc/click-dog/click-dog.yaml --lookback 1h --normalized-query-hash 102947000720629</code></div>
+</div>
+<div class="evidence">
+<h4>Family value against peer median</h4>
+<div><div class="pair"><span>max memory</span><b>640 MiB</b></div>
+<svg height="18" aria-hidden="true"><rect class="focus" x="0" y="3" width="87%" height="12" rx="2"/><line class="ref flag" x1="69.6%" x2="69.6%" y1="0" y2="18"/><line class="ref" x1="12.6%" x2="12.6%" y1="0" y2="18"/></svg>
+<div class="fine">6.9x the peer median of 93 MiB. Flagged at 3x (279 MiB) and at least 512 MiB.</div></div>
+<div class="key"><span><i class="focus"></i>this family</span><span><svg viewBox="0 0 12 12"><line class="ref" x1="6" x2="6" y1="0" y2="12"/></svg>peer median</span><span><svg viewBox="0 0 12 12"><line class="ref flag" x1="6" x2="6" y1="0" y2="12"/></svg>flagged from here</span></div>
+</div>
+</article>
+<article class="finding card" id="f6">
+<header><span class="sev warn"><svg aria-hidden="true"><use href="#g-warn"/></svg>Warning</span><span>skew</span><span class="mono"><a href="#q35">qf_bee77f630b34f6f3</a></span></header>
+<h3>One user dominates query family executions</h3>
+<div class="body">
+<p>user &#34;reporting_svc&#34; accounts for 94% of 146 executions in this window.</p>
+<div class="query">SELECT user_id, count() FROM analytics.events WHERE event_date &gt;= ? AND event_date &lt; ? AND country IN (?) GROUP BY user_id ORDER BY count() DESC LIMIT ?</div>
+<p class="rec"><b>Next:</b> Verify ownership and workload routing: confirm the dominating user is expected for this family. Concentration is not bad by itself.</p>
+<div class="drill">List recent runs <code>click-dog analyze trace --config /etc/click-dog/click-dog.yaml --lookback 1h --normalized-query-hash 87109000609763</code><span class="fine">One of 2 exact queries in this family.</span></div>
+</div>
+<div class="evidence">
+<h4>Share of executions by user</h4>
+<svg height="36" aria-hidden="true"><rect class="seg focus" x="0%" y="3" width="93.8%" height="16" data-tip="reporting_svc
+137 of 146 executions, 93.8%"/><rect class="seg fpeer" x="93.8%" y="3" width="3.4%" height="16" data-tip="analyst_kb
+5 of 146 executions, 3.4%"/><rect class="seg frest" x="97.3%" y="3" width="2.1%" height="16" data-tip="dashboards
+3 of 146 executions, 2.1%"/><rect class="seg frest" x="99.3%" y="3" width="0.7%" height="16" data-tip="ops_admin
+1 of 146 executions, 0.7%"/><line class="ref" x1="80%" x2="80%" y1="0" y2="22"/><text x="80%" y="34" text-anchor="end">80% threshold</text></svg>
+<div class="key"><span><i class="focus"></i>reporting_svc 137</span><span><i class="fpeer"></i>analyst_kb 5</span><span><i class="frest"></i>dashboards 3</span><span><i class="frest"></i>ops_admin 1</span></div>
+</div>
+</article>
+<article class="finding card" id="f7">
+<header><span class="sev info"><svg aria-hidden="true"><use href="#g-info"/></svg>Info</span><span>skew</span><span class="mono"><a href="#q1">qf_500f5c4f82a0801e</a></span></header>
+<h3>One client dominates query family executions</h3>
+<div class="body">
+<p>client &#34;clickhouse-jdbc&#34; accounts for 88% of 2310 executions in this window.</p>
+<div class="query">SELECT id, status, updated_at FROM app.orders WHERE id = ? LIMIT ?</div>
+<p class="rec"><b>Next:</b> Verify ownership and workload routing: confirm the dominating client is expected for this family. Concentration is not bad by itself.</p>
+<div class="drill">List recent runs <code>click-dog analyze trace --config /etc/click-dog/click-dog.yaml --lookback 1h --normalized-query-hash 110866000776062</code></div>
+</div>
+<div class="evidence">
+<h4>Share of executions by client</h4>
+<svg height="36" aria-hidden="true"><rect class="seg focus" x="0%" y="3" width="88%" height="16" data-tip="clickhouse-jdbc
+2,033 of 2,310 executions, 88%"/><rect class="seg fpeer" x="88%" y="3" width="8.7%" height="16" data-tip="clickhouse-go
+200 of 2,310 executions, 8.7%"/><rect class="seg frest" x="96.7%" y="3" width="3.3%" height="16" data-tip="all others
+77 of 2,310 executions, 3.3%"/><line class="ref" x1="80%" x2="80%" y1="0" y2="22"/><text x="80%" y="34" text-anchor="end">80% threshold</text></svg>
+<div class="key"><span><i class="focus"></i>clickhouse-jdbc 2,033</span><span><i class="fpeer"></i>clickhouse-go 200</span><span><i class="frest"></i>all others 77</span></div>
+</div>
+</article>
+</div>
+</section>
+
+<section id="families">
+<div class="section-head"><h2>Query families</h2><p>Busiest first. The small number under a value is that value divided by the median of the other families.</p></div>
+<div class="card scroll" tabindex="0" role="region" aria-label="Query families">
+<table>
+<thead><tr><th>Family</th><th>Findings</th><th class="n">Executions</th><th class="n">p95 duration</th><th class="n">p95 read_rows</th><th class="n">p95 read_bytes</th><th class="n">Max memory</th><th class="n">p99 duration</th><th>Top user, table</th></tr></thead>
+<tbody>
+<tr id="q1"><td class="mono">qf_500f5c4f82a0801e<span class="q">SELECT id, status, updated_at FROM app.orders WHERE id = ? LIMIT ?</span></td><td><div class="chips"><a class="sev info" href="#f7" title="Info" aria-label="Info: skew"><svg aria-hidden="true"><use href="#g-info"/></svg>skew</a></div></td><td class="n">2,310</td><td class="n">12 ms<i>0.06x</i></td><td class="n">1.2K<i>&lt;0.01x</i></td><td class="n">96 KiB<i>&lt;0.01x</i></td><td class="n">4.0 MiB<i>0.04x</i></td><td class="n">31 ms</td><td>app_orders<span class="q">app.orders</span></td></tr>
+<tr id="q2"><td class="mono">qf_3cb67e29219ee4d9<span class="q">SELECT status, count() FROM shop.orders_22 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,500</td><td class="n">102 ms<i>0.50x</i></td><td class="n">114K<i>0.68x</i></td><td class="n">14 MiB<i>0.72x</i></td><td class="n">63 MiB<i>0.67x</i></td><td class="n">187 ms</td><td><span class="q">shop.orders_22</span></td></tr>
+<tr id="q3"><td class="mono">qf_cdde5b15990a6e04<span class="q">SELECT status, count() FROM shop.orders_25 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,426</td><td class="n">76 ms<i>0.37x</i></td><td class="n">193K<i>1.3x</i></td><td class="n">23 MiB<i>1.4x</i></td><td class="n">71 MiB<i>0.75x</i></td><td class="n">139 ms</td><td><span class="q">shop.orders_25</span></td></tr>
+<tr id="q4"><td class="mono">qf_e137393bfa0c0949<span class="q">SELECT status, count() FROM shop.orders_6 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,389</td><td class="n">127 ms<i>0.62x</i></td><td class="n">97K<i>0.58x</i></td><td class="n">12 MiB<i>0.61x</i></td><td class="n">65 MiB<i>0.69x</i></td><td class="n">233 ms</td><td><span class="q">shop.orders_6</span></td></tr>
+<tr id="q5"><td class="mono">qf_5f0638021075f72f<span class="q">SELECT status, count() FROM shop.orders_28 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,352</td><td class="n">419 ms<i>2.1x</i></td><td class="n">328K<i>2.2x</i></td><td class="n">39 MiB<i>2.3x</i></td><td class="n">217 MiB<i>2.3x</i></td><td class="n">769 ms</td><td><span class="q">shop.orders_28</span></td></tr>
+<tr id="q6"><td class="mono">qf_725f162871779274<span class="q">SELECT status, count() FROM shop.orders_9 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,315</td><td class="n">95 ms<i>0.47x</i></td><td class="n">165K<i>1.1x</i></td><td class="n">20 MiB<i>1.2x</i></td><td class="n">73 MiB<i>0.78x</i></td><td class="n">174 ms</td><td><span class="q">shop.orders_9</span></td></tr>
+<tr id="q7"><td class="mono">qf_f02e14ee87e1805a<span class="q">SELECT status, count() FROM shop.orders_31 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,278</td><td class="n">313 ms<i>1.6x</i></td><td class="n">75K<i>0.45x</i></td><td class="n">9.0 MiB<i>0.47x</i></td><td class="n">90 MiB<i>0.95x</i></td><td class="n">574 ms</td><td><span class="q">shop.orders_31</span></td></tr>
+<tr id="q8"><td class="mono">qf_0386f314e8e31b9f<span class="q">SELECT status, count() FROM shop.orders_12 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,241</td><td class="n">71 ms<i>0.35x</i></td><td class="n">281K<i>1.9x</i></td><td class="n">34 MiB<i>2.0x</i></td><td class="n">82 MiB<i>0.87x</i></td><td class="n">130 ms</td><td><span class="q">shop.orders_12</span></td></tr>
+<tr id="q9"><td class="mono">qf_5b7f44ed2792db90<span class="q">INSERT INTO analytics.events FORMAT ?</span></td><td></td><td class="n">1,206</td><td class="n">273 ms<i>1.4x</i></td><td class="n">0</td><td class="n">0 B</td><td class="n">122 MiB<i>1.3x</i></td><td class="n">500 ms</td><td><span class="q">analytics.events</span></td></tr>
+<tr id="q10"><td class="mono">qf_8155f1daff4d0985<span class="q">SELECT status, count() FROM shop.orders_34 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,204</td><td class="n">234 ms<i>1.2x</i></td><td class="n">128K<i>0.76x</i></td><td class="n">15 MiB<i>0.80x</i></td><td class="n">101 MiB<i>1.1x</i></td><td class="n">429 ms</td><td><span class="q">shop.orders_34</span></td></tr>
+<tr id="q11"><td class="mono">qf_94aed001604ea4ca<span class="q">SELECT status, count() FROM shop.orders_15 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,167</td><td class="n">392 ms<i>2.0x</i></td><td class="n">65K<i>0.38x</i></td><td class="n">7.7 MiB<i>0.41x</i></td><td class="n">93 MiB<i>0.98x</i></td><td class="n">718 ms</td><td><span class="q">shop.orders_15</span></td></tr>
+<tr id="q12"><td class="mono">qf_127dcec776b892b0<span class="q">SELECT status, count() FROM shop.orders_37 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,130</td><td class="n">175 ms<i>0.86x</i></td><td class="n">217K<i>1.5x</i></td><td class="n">26 MiB<i>1.5x</i></td><td class="n">114 MiB<i>1.2x</i></td><td class="n">320 ms</td><td><span class="q">shop.orders_37</span></td></tr>
+<tr id="q13"><td class="mono">qf_25d6acedd7ba2df5<span class="q">SELECT status, count() FROM shop.orders_18 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,093</td><td class="n">292 ms<i>1.5x</i></td><td class="n">110K<i>0.65x</i></td><td class="n">13 MiB<i>0.69x</i></td><td class="n">105 MiB<i>1.1x</i></td><td class="n">536 ms</td><td><span class="q">shop.orders_18</span></td></tr>
+<tr id="q14"><td class="mono">qf_b6fe89da4f25b720<span class="q">SELECT status, count() FROM shop.orders_21 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">1,019</td><td class="n">218 ms<i>1.1x</i></td><td class="n">186K<i>1.3x</i></td><td class="n">22 MiB<i>1.3x</i></td><td class="n">118 MiB<i>1.3x</i></td><td class="n">400 ms</td><td><span class="q">shop.orders_21</span></td></tr>
+<tr id="q15"><td class="mono">qf_482666c6c691404b<span class="q">SELECT status, count() FROM shop.orders_24 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">945</td><td class="n">163 ms<i>0.80x</i></td><td class="n">316K<i>2.2x</i></td><td class="n">38 MiB<i>2.2x</i></td><td class="n">133 MiB<i>1.4x</i></td><td class="n">299 ms</td><td><span class="q">shop.orders_24</span></td></tr>
+<tr id="q16"><td class="mono">qf_d94e43b33dfcc976<span class="q">SELECT status, count() FROM shop.orders_27 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">871</td><td class="n">122 ms<i>0.60x</i></td><td class="n">73K<i>0.43x</i></td><td class="n">8.7 MiB<i>0.46x</i></td><td class="n">55 MiB<i>0.58x</i></td><td class="n">223 ms</td><td><span class="q">shop.orders_27</span></td></tr>
+<tr id="q17"><td class="mono">qf_eca721d99efe64bb<span class="q">SELECT status, count() FROM shop.orders_8 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">834</td><td class="n">204 ms<i>1.0x</i></td><td class="n">270K<i>1.8x</i></td><td class="n">32 MiB<i>1.9x</i></td><td class="n">137 MiB<i>1.5x</i></td><td class="n">374 ms</td><td><span class="q">shop.orders_8</span></td></tr>
+<tr id="q18"><td class="mono">qf_6a76209fb56852a1<span class="q">SELECT status, count() FROM shop.orders_30 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">797</td><td class="n">91 ms<i>0.45x</i></td><td class="n">123K<i>0.73x</i></td><td class="n">15 MiB<i>0.77x</i></td><td class="n">62 MiB<i>0.66x</i></td><td class="n">167 ms</td><td><span class="q">shop.orders_30</span></td></tr>
+<tr id="q19"><td class="mono">qf_7dcefec61669ede6<span class="q">SELECT status, count() FROM shop.orders_11 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">760</td><td class="n">152 ms<i>0.75x</i></td><td class="n">62K<i>0.37x</i></td><td class="n">7.4 MiB<i>0.39x</i></td><td class="n">57 MiB<i>0.60x</i></td><td class="n">279 ms</td><td><span class="q">shop.orders_11</span></td></tr>
+<tr id="q20"><td class="mono">qf_fb9dfd8c2cd3dbcc<span class="q">SELECT status, count() FROM shop.orders_33 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">723</td><td class="n">68 ms<i>0.33x</i></td><td class="n">209K<i>1.4x</i></td><td class="n">25 MiB<i>1.5x</i></td><td class="n">70 MiB<i>0.74x</i></td><td class="n">125 ms</td><td><span class="q">shop.orders_33</span></td></tr>
+<tr id="q21"><td class="mono">qf_0ef6dbb28dd57711<span class="q">SELECT status, count() FROM shop.orders_14 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">686</td><td class="n">114 ms<i>0.56x</i></td><td class="n">105K<i>0.62x</i></td><td class="n">13 MiB<i>0.66x</i></td><td class="n">64 MiB<i>0.68x</i></td><td class="n">209 ms</td><td><span class="q">shop.orders_14</span></td></tr>
+<tr id="q22"><td class="mono">qf_8cc5da78a43f64f7<span class="q">SELECT status, count() FROM shop.orders_36 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">649</td><td class="n">375 ms<i>1.9x</i></td><td class="n">355K<i>2.4x</i></td><td class="n">43 MiB<i>2.5x</i></td><td class="n">213 MiB<i>2.3x</i></td><td class="n">688 ms</td><td><span class="q">shop.orders_36</span></td></tr>
+<tr id="q23"><td class="mono">qf_a01eb89f0541003c<span class="q">SELECT status, count() FROM shop.orders_17 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">612</td><td class="n">85 ms<i>0.42x</i></td><td class="n">179K<i>1.2x</i></td><td class="n">21 MiB<i>1.3x</i></td><td class="n">72 MiB<i>0.76x</i></td><td class="n">156 ms</td><td><span class="q">shop.orders_17</span></td></tr>
+<tr id="q24"><td class="mono">qf_3146958b7cac8967<span class="q">SELECT status, count() FROM shop.orders_20 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">538</td><td class="n">469 ms<i>2.4x</i></td><td class="n">304K<i>2.1x</i></td><td class="n">36 MiB<i>2.2x</i></td><td class="n">220 MiB<i>2.4x</i></td><td class="n">860 ms</td><td><span class="q">shop.orders_20</span></td></tr>
+<tr id="q25"><td class="mono">qf_c26e7277f4181292<span class="q">SELECT status, count() FROM shop.orders_23 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">464</td><td class="n">350 ms<i>1.8x</i></td><td class="n">70K<i>0.41x</i></td><td class="n">8.4 MiB<i>0.44x</i></td><td class="n">91 MiB<i>0.97x</i></td><td class="n">642 ms</td><td><span class="q">shop.orders_23</span></td></tr>
+<tr id="q26"><td class="mono">qf_d5c7509e5519add7<span class="q">SELECT country, count() FROM analytics.events WHERE event_date = ? GROUP BY country</span></td><td></td><td class="n">427</td><td class="n">760 ms<i>3.9x</i></td><td class="n">260K<i>1.8x</i></td><td class="n">31 MiB<i>1.8x</i></td><td class="n">84 MiB<i>0.89x</i></td><td class="n">910 ms</td><td><span class="q">analytics.events</span></td></tr>
+<tr id="q27"><td class="mono">qf_ca576800b0275265<span class="q">SELECT * FROM analytics.sessions FINAL WHERE session_id IN (SELECT session_id FROM analytics.events WHERE ts &gt;= ? AND us…</span></td><td><div class="chips"><a class="sev warn" href="#f5" title="Warning" aria-label="Warning: resource_hog"><svg aria-hidden="true"><use href="#g-warn"/></svg>resource_hog</a></div></td><td class="n">412</td><td class="n">365 ms<i>1.9x</i></td><td class="n">94K<i>0.56x</i></td><td class="n">11 MiB<i>0.59x</i></td><td class="n">640 MiB<i>6.9x</i></td><td class="n">670 ms</td><td><span class="q">analytics.sessions</span></td></tr>
+<tr id="q28"><td class="mono">qf_53964f646b839bbd<span class="q">SELECT status, count() FROM shop.orders_26 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">390</td><td class="n">262 ms<i>1.3x</i></td><td class="n">118K<i>0.70x</i></td><td class="n">14 MiB<i>0.74x</i></td><td class="n">103 MiB<i>1.1x</i></td><td class="n">480 ms</td><td><span class="q">shop.orders_26</span></td></tr>
+<tr id="q29"><td class="mono">qf_66ef2d8acc853702<span class="q">SELECT status, count() FROM shop.orders_7 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">353</td><td class="n">438 ms<i>2.2x</i></td><td class="n">60K<i>0.35x</i></td><td class="n">7.2 MiB<i>0.37x</i></td><td class="n">94 MiB<i>1.0x</i></td><td class="n">802 ms</td><td><span class="q">shop.orders_7</span></td></tr>
+<tr id="q30"><td class="mono">qf_e4be2c50e2ef24e8<span class="q">SELECT status, count() FROM shop.orders_29 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">316</td><td class="n">195 ms<i>0.96x</i></td><td class="n">201K<i>1.4x</i></td><td class="n">24 MiB<i>1.4x</i></td><td class="n">116 MiB<i>1.2x</i></td><td class="n">358 ms</td><td><span class="q">shop.orders_29</span></td></tr>
+<tr id="q31"><td class="mono">qf_f8170a7743f0c02d<span class="q">SELECT status, count() FROM shop.orders_10 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">279</td><td class="n">327 ms<i>1.7x</i></td><td class="n">101K<i>0.60x</i></td><td class="n">12 MiB<i>0.64x</i></td><td class="n">106 MiB<i>1.1x</i></td><td class="n">599 ms</td><td><span class="q">shop.orders_10</span></td></tr>
+<tr id="q32"><td class="mono">qf_75e6093d5a5aae13<span class="q">SELECT status, count() FROM shop.orders_32 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">242</td><td class="n">146 ms<i>0.72x</i></td><td class="n">341K<i>2.3x</i></td><td class="n">41 MiB<i>2.4x</i></td><td class="n">130 MiB<i>1.4x</i></td><td class="n">268 ms</td><td><span class="q">shop.orders_32</span></td></tr>
+<tr id="q33"><td class="mono">qf_893ee763bb5c4958<span class="q">SELECT status, count() FROM shop.orders_13 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">205</td><td class="n">244 ms<i>1.3x</i></td><td class="n">172K<i>1.2x</i></td><td class="n">21 MiB<i>1.2x</i></td><td class="n">120 MiB<i>1.3x</i></td><td class="n">448 ms</td><td><span class="q">shop.orders_13</span></td></tr>
+<tr id="q34"><td class="mono">qf_070de629d1c6373e<span class="q">SELECT status, count() FROM shop.orders_35 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">168</td><td class="n">109 ms<i>0.53x</i></td><td class="n">78K<i>0.46x</i></td><td class="n">9.4 MiB<i>0.49x</i></td><td class="n">54 MiB<i>0.57x</i></td><td class="n">200 ms</td><td><span class="q">shop.orders_35</span></td></tr>
+<tr id="q35"><td class="mono">qf_bee77f630b34f6f3<span class="q">SELECT user_id, count() FROM analytics.events WHERE event_date &gt;= ? AND event_date &lt; ? AND country IN (?) GROUP BY user_…</span></td><td><div class="chips"><a class="sev crit" href="#f1" title="Critical" aria-label="Critical: resource_hog"><svg aria-hidden="true"><use href="#g-crit"/></svg>resource_hog</a><a class="sev warn" href="#f6" title="Warning" aria-label="Warning: skew"><svg aria-hidden="true"><use href="#g-warn"/></svg>skew</a></div></td><td class="n">146</td><td class="n">4.82 s<i>24.7x</i></td><td class="n">5.2M<i>35.4x</i></td><td class="n">412 MiB<i>24.4x</i></td><td class="n">1.9 GiB<i>20.9x</i></td><td class="n">6.14 s</td><td>reporting_svc<span class="q">analytics.events</span></td></tr>
+<tr id="q36"><td class="mono">qf_1a66c45032c7d283<span class="q">SELECT status, count() FROM shop.orders_16 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">131</td><td class="n">182 ms<i>0.89x</i></td><td class="n">292K<i>2.0x</i></td><td class="n">35 MiB<i>2.1x</i></td><td class="n">135 MiB<i>1.5x</i></td><td class="n">334 ms</td><td><span class="q">shop.orders_16</span></td></tr>
+<tr id="q37"><td class="mono">qf_449f73b1ddae24ac<span class="q">INSERT INTO analytics.daily_rollup SELECT toDate(ts), country, uniqExact(user_id) FROM analytics.events WHERE ts &gt;= ? AN…</span></td><td><div class="chips"><a class="sev warn" href="#f2" title="Warning" aria-label="Warning: attribution_gap"><svg aria-hidden="true"><use href="#g-warn"/></svg>attribution_gap</a><a class="sev warn" href="#f4" title="Warning" aria-label="Warning: resource_hog"><svg aria-hidden="true"><use href="#g-warn"/></svg>resource_hog</a></div></td><td class="n">61</td><td class="n">1.38 s<i>7.1x</i></td><td class="n">1.4M<i>9.5x</i></td><td class="n">18 MiB<i>1.0x</i></td><td class="n">74 MiB<i>0.79x</i></td><td class="n">2.05 s</td><td><span class="q">analytics.daily_rollup</span></td></tr>
+<tr id="q38"><td class="mono">qf_ab8ea13caa335bae<span class="q">SELECT status, count() FROM shop.orders_19 WHERE created_at &gt;= ? AND created_at &lt; ? GROUP BY status</span></td><td></td><td class="n">57</td><td class="n">136 ms<i>0.67x</i></td><td class="n">67K<i>0.40x</i></td><td class="n">8.0 MiB<i>0.42x</i></td><td class="n">56 MiB<i>0.59x</i></td><td class="n">250 ms</td><td><span class="q">shop.orders_19</span></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<footer>Generated 2026-09-12 07:40:00 UTC from system.query_log and system.opentelemetry_span_log, read-only. This page contains normalized SQL and the names of users, clients, client hosts and tables. Treat it like logs and traces. The page source also holds the full JSON report, compressed.</footer>
+</div>
+<div id="tip" role="tooltip" hidden></div>
+<script type="application/gzip" data-encoding="base64" id="report">
+{
+  "schema_version": "analysis.report.v1",
+  "generated_at": "2026-09-12T07:40:00Z",
+  "window": {
+    "start": "2026-09-12T06:40:00Z",
+    "end": "2026-09-12T07:40:00Z"
+  },
+  "config": {
+    "config_path": "/etc/click-dog/click-dog.yaml",
+    "clickhouse_host": "ch-prod-01.example",
+    "clickhouse_cluster": "prod_cluster",
+    "use_cluster_queries": true,
+    "lookback": "1h0m0s",
+    "timeout": "2m0s",
+    "redact_dimensions": false,
+    "min_trace_duration_ms": 1000,
+    "min_executions": 3,
+    "family_limit": 200,
+    "span_sample_limit": 1000,
+    "query_preview_length": 500
+  },
+  "coverage": {
+    "normalized_query_supported": true,
+    "query_family_rollups_supported": true,
+    "query_family_count": 38,
+    "span_sample_available": true,
+    "span_sample_size": 1000,
+    "spans_with_query_id": 720,
+    "query_id_ratio": 0.72,
+    "query_log_by_id_lookback_days": 1,
+    "attribution_family_count": 1
+  },
+  "findings": [
+    {
+      "schema_version": "analysis.finding.v1",
+      "id": "resource_hog:family:4b987cf6d92a",
+      "analyzer": "resource_hog",
+      "severity": "critical",
+      "confidence": 1,
+      "title": "Query family p95 read_rows is 35.4x peer median",
+      "summary": "p95 read_rows is 35.4x the peer-family median in this window (4 metrics above threshold).",
+      "family_id": "qf_bee77f630b34f6f3",
+      "normalized_query_hashes": [
+        "87109000609763",
+        "87109000609862"
+      ],
+      "representative_query": "SELECT user_id, count() FROM analytics.events WHERE event_date \u003e= ? AND event_date \u003c ? AND country IN (?) GROUP BY user_id ORDER BY count() DESC LIMIT ?",
+      "window_start": "2026-09-12T06:40:00Z",
+      "window_end": "2026-09-12T07:40:00Z",
+      "evidence": {
+        "execution_count": 146,
+        "max_memory_usage": 2039480320,
+        "max_memory_usage_ratio": 20.9488,
+        "p95_duration_ms": 4820,
+        "p95_duration_ms_ratio": 24.7179,
+        "p95_read_bytes": 432013312,
+        "p95_read_bytes_ratio": 24.44,
+        "p95_read_rows": 5200000,
+        "p95_read_rows_ratio": 35.4494,
+        "peer_median_max_memory_usage": 97355354,
+        "peer_median_p95_duration_ms": 195,
+        "peer_median_p95_read_bytes": 17676516.5,
+        "peer_median_p95_read_rows": 146688
+      },
+      "recommendation": "Inspect predicates, partition pruning, joins, and table access pattern for this family, and check whether it is expected batch/reporting workload."
+    },
+    {
+      "schema_version": "analysis.finding.v1",
+      "id": "attribution_gap:family:7c07f1a4d6b0",
+      "analyzer": "attribution_gap",
+      "severity": "warning",
+      "confidence": 1,
+      "title": "Query family has low log_comment app and query_name attribution",
+      "summary": "12% of 240 sampled spans carry log_comment.app and 0% carry log_comment.query_name.",
+      "family_id": "qf_449f73b1ddae24ac",
+      "normalized_query_hashes": [
+        "95028000665196"
+      ],
+      "representative_query": "INSERT INTO analytics.daily_rollup SELECT toDate(ts), country, uniqExact(user_id) FROM analytics.events WHERE ts \u003e= ? AND ts \u003c ? GROUP BY ?, ?",
+      "window_start": "2026-09-12T06:40:00Z",
+      "window_end": "2026-09-12T07:40:00Z",
+      "evidence": {
+        "app_ratio": 0.1208,
+        "execution_count": 61,
+        "query_name_ratio": 0,
+        "sampled_spans": 240,
+        "with_log_comment_app": 29,
+        "with_log_comment_query_name": 0
+      },
+      "recommendation": "Add or standardize ClickHouse client log_comment tagging (app, query_name) for the owning service so this family can be routed to an owner."
+    },
+    {
+      "schema_version": "analysis.finding.v1",
+      "id": "coverage:query_id_ratio:fbc94ae84733",
+      "analyzer": "coverage",
+      "severity": "warning",
+      "confidence": 1,
+      "title": "Low clickhouse.query_id span coverage",
+      "summary": "Only 72.0% of 1000 sampled query spans carry clickhouse.query_id, limiting query_log enrichment and attribution analysis.",
+      "window_start": "2026-09-12T06:40:00Z",
+      "window_end": "2026-09-12T07:40:00Z",
+      "evidence": {
+        "lookback": "1h0m0s",
+        "query_id_ratio": 0.72,
+        "span_sample_size": 1000,
+        "spans_with_query_id": 720,
+        "threshold": 0.8
+      },
+      "recommendation": "Run `click-dog check` and verify OpenTelemetry trace propagation so ClickHouse records query_id on query spans."
+    },
+    {
+      "schema_version": "analysis.finding.v1",
+      "id": "resource_hog:family:216a84d302e2",
+      "analyzer": "resource_hog",
+      "severity": "warning",
+      "confidence": 1,
+      "title": "Query family p95 read_rows is 9.5x peer median",
+      "summary": "p95 read_rows is 9.5x the peer-family median in this window (2 metrics above threshold).",
+      "family_id": "qf_449f73b1ddae24ac",
+      "normalized_query_hashes": [
+        "95028000665196"
+      ],
+      "representative_query": "INSERT INTO analytics.daily_rollup SELECT toDate(ts), country, uniqExact(user_id) FROM analytics.events WHERE ts \u003e= ? AND ts \u003c ? GROUP BY ?, ?",
+      "window_start": "2026-09-12T06:40:00Z",
+      "window_end": "2026-09-12T07:40:00Z",
+      "evidence": {
+        "execution_count": 61,
+        "p95_duration_ms": 1380,
+        "p95_duration_ms_ratio": 7.0769,
+        "p95_read_rows": 1400000,
+        "p95_read_rows_ratio": 9.5441,
+        "peer_median_p95_duration_ms": 195,
+        "peer_median_p95_read_rows": 146688
+      },
+      "recommendation": "Inspect predicates, partition pruning, joins, and table access pattern for this family, and check whether it is expected batch/reporting workload."
+    },
+    {
+      "schema_version": "analysis.finding.v1",
+      "id": "resource_hog:family:e4d3e290c502",
+      "analyzer": "resource_hog",
+      "severity": "warning",
+      "confidence": 1,
+      "title": "Query family max memory_usage is 6.9x peer median",
+      "summary": "max memory_usage is 6.9x the peer-family median in this window (1 metric above threshold).",
+      "family_id": "qf_ca576800b0275265",
+      "normalized_query_hashes": [
+        "102947000720629"
+      ],
+      "representative_query": "SELECT * FROM analytics.sessions FINAL WHERE session_id IN (SELECT session_id FROM analytics.events WHERE ts \u003e= ? AND user_id = ?)",
+      "window_start": "2026-09-12T06:40:00Z",
+      "window_end": "2026-09-12T07:40:00Z",
+      "evidence": {
+        "execution_count": 412,
+        "max_memory_usage": 671088640,
+        "max_memory_usage_ratio": 6.8932,
+        "peer_median_max_memory_usage": 97355354
+      },
+      "recommendation": "Inspect predicates, partition pruning, joins, and table access pattern for this family, and check whether it is expected batch/reporting workload."
+    },
+    {
+      "schema_version": "analysis.finding.v1",
+      "id": "skew:user:618654e3e145",
+      "analyzer": "skew",
+      "severity": "warning",
+      "confidence": 1,
+      "title": "One user dominates query family executions",
+      "summary": "user \"reporting_svc\" accounts for 94% of 146 executions in this window.",
+      "family_id": "qf_bee77f630b34f6f3",
+      "normalized_query_hashes": [
+        "87109000609763",
+        "87109000609862"
+      ],
+      "representative_query": "SELECT user_id, count() FROM analytics.events WHERE event_date \u003e= ? AND event_date \u003c ? AND country IN (?) GROUP BY user_id ORDER BY count() DESC LIMIT ?",
+      "window_start": "2026-09-12T06:40:00Z",
+      "window_end": "2026-09-12T07:40:00Z",
+      "evidence": {
+        "dimension": "user",
+        "family_execution_count": 146,
+        "ratio": 0.9384,
+        "value": "reporting_svc",
+        "value_execution_count": 137
+      },
+      "recommendation": "Verify ownership and workload routing: confirm the dominating user is expected for this family. Concentration is not bad by itself."
+    },
+    {
+      "schema_version": "analysis.finding.v1",
+      "id": "skew:client_name:81cf8f8162a5",
+      "analyzer": "skew",
+      "severity": "info",
+      "confidence": 1,
+      "title": "One client dominates query family executions",
+      "summary": "client \"clickhouse-jdbc\" accounts for 88% of 2310 executions in this window.",
+      "family_id": "qf_500f5c4f82a0801e",
+      "normalized_query_hashes": [
+        "110866000776062"
+      ],
+      "representative_query": "SELECT id, status, updated_at FROM app.orders WHERE id = ? LIMIT ?",
+      "window_start": "2026-09-12T06:40:00Z",
+      "window_end": "2026-09-12T07:40:00Z",
+      "evidence": {
+        "dimension": "client_name",
+        "family_execution_count": 2310,
+        "ratio": 0.8801,
+        "value": "clickhouse-jdbc",
+        "value_execution_count": 2033
+      },
+      "recommendation": "Verify ownership and workload routing: confirm the dominating client is expected for this family. Concentration is not bad by itself."
+    }
+  ],
+  "families": [
+    {
+      "family_id": "qf_500f5c4f82a0801e",
+      "representative_query": "SELECT id, status, updated_at FROM app.orders WHERE id = ? LIMIT ?",
+      "member_hashes": [
+        "110866000776062"
+      ],
+      "execution_count": 2310,
+      "p95_duration_ms": 12,
+      "p99_duration_ms": 31,
+      "max_memory_usage": 4194304,
+      "p95_read_rows": 1200,
+      "p95_read_bytes": 98304,
+      "first_seen": "2026-09-12T06:40:03Z",
+      "last_seen": "2026-09-12T07:39:57Z",
+      "top_tables": [
+        "app.orders"
+      ],
+      "dimensions": {
+        "client_name": [
+          {
+            "value": "clickhouse-jdbc",
+            "execution_count": 2033,
+            "ratio": 0.8801
+          },
+          {
+            "value": "clickhouse-go",
+            "execution_count": 200,
+            "ratio": 0.0866
+          }
+        ],
+        "user": [
+          {
+            "value": "app_orders",
+            "execution_count": 1200,
+            "ratio": 0.5195
+          },
+          {
+            "value": "app_admin",
+            "execution_count": 1110,
+            "ratio": 0.4805
+          }
+        ]
+      },
+      "finding_ids": [
+        "skew:client_name:81cf8f8162a5"
+      ]
+    },
+    {
+      "family_id": "qf_3cb67e29219ee4d9",
+      "representative_query": "SELECT status, count() FROM shop.orders_22 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "261327001829289"
+      ],
+      "execution_count": 1500,
+      "p95_duration_ms": 102,
+      "p99_duration_ms": 187,
+      "max_memory_usage": 65940268,
+      "p95_read_rows": 113864,
+      "p95_read_bytes": 14327453,
+      "first_seen": "2026-09-12T06:40:22Z",
+      "last_seen": "2026-09-12T07:39:38Z",
+      "top_tables": [
+        "shop.orders_22"
+      ]
+    },
+    {
+      "family_id": "qf_cdde5b15990a6e04",
+      "representative_query": "SELECT status, count() FROM shop.orders_25 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "285084001995588"
+      ],
+      "execution_count": 1426,
+      "p95_duration_ms": 76,
+      "p99_duration_ms": 139,
+      "max_memory_usage": 74253452,
+      "p95_read_rows": 193306,
+      "p95_read_bytes": 24323512,
+      "first_seen": "2026-09-12T06:40:25Z",
+      "last_seen": "2026-09-12T07:39:35Z",
+      "top_tables": [
+        "shop.orders_25"
+      ]
+    },
+    {
+      "family_id": "qf_e137393bfa0c0949",
+      "representative_query": "SELECT status, count() FROM shop.orders_6 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "134623000942361"
+      ],
+      "execution_count": 1389,
+      "p95_duration_ms": 127,
+      "p99_duration_ms": 233,
+      "max_memory_usage": 68180788,
+      "p95_read_rows": 97409,
+      "p95_read_bytes": 12256938,
+      "first_seen": "2026-09-12T06:40:06Z",
+      "last_seen": "2026-09-12T07:39:54Z",
+      "top_tables": [
+        "shop.orders_6"
+      ]
+    },
+    {
+      "family_id": "qf_5f0638021075f72f",
+      "representative_query": "SELECT status, count() FROM shop.orders_28 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "308841002161887"
+      ],
+      "execution_count": 1352,
+      "p95_duration_ms": 419,
+      "p99_duration_ms": 769,
+      "max_memory_usage": 227288296,
+      "p95_read_rows": 328173,
+      "p95_read_bytes": 41293680,
+      "first_seen": "2026-09-12T06:40:28Z",
+      "last_seen": "2026-09-12T07:39:32Z",
+      "top_tables": [
+        "shop.orders_28"
+      ]
+    },
+    {
+      "family_id": "qf_725f162871779274",
+      "representative_query": "SELECT status, count() FROM shop.orders_9 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "158380001108660"
+      ],
+      "execution_count": 1315,
+      "p95_duration_ms": 95,
+      "p99_duration_ms": 174,
+      "max_memory_usage": 76776438,
+      "p95_read_rows": 165371,
+      "p95_read_bytes": 20808429,
+      "first_seen": "2026-09-12T06:40:09Z",
+      "last_seen": "2026-09-12T07:39:51Z",
+      "top_tables": [
+        "shop.orders_9"
+      ]
+    },
+    {
+      "family_id": "qf_f02e14ee87e1805a",
+      "representative_query": "SELECT status, count() FROM shop.orders_31 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "332598002328186"
+      ],
+      "execution_count": 1278,
+      "p95_duration_ms": 313,
+      "p99_duration_ms": 574,
+      "max_memory_usage": 94156115,
+      "p95_read_rows": 75400,
+      "p95_read_bytes": 9487503,
+      "first_seen": "2026-09-12T06:40:31Z",
+      "last_seen": "2026-09-12T07:39:29Z",
+      "top_tables": [
+        "shop.orders_31"
+      ]
+    },
+    {
+      "family_id": "qf_0386f314e8e31b9f",
+      "representative_query": "SELECT status, count() FROM shop.orders_12 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "182137001274959"
+      ],
+      "execution_count": 1241,
+      "p95_duration_ms": 71,
+      "p99_duration_ms": 130,
+      "max_memory_usage": 86455753,
+      "p95_read_rows": 280747,
+      "p95_read_bytes": 35326173,
+      "first_seen": "2026-09-12T06:40:12Z",
+      "last_seen": "2026-09-12T07:39:48Z",
+      "top_tables": [
+        "shop.orders_12"
+      ]
+    },
+    {
+      "family_id": "qf_5b7f44ed2792db90",
+      "representative_query": "INSERT INTO analytics.events FORMAT ?",
+      "member_hashes": [
+        "126704000886928"
+      ],
+      "execution_count": 1206,
+      "p95_duration_ms": 273,
+      "p99_duration_ms": 500,
+      "max_memory_usage": 127644770,
+      "p95_read_rows": 0,
+      "p95_read_bytes": 0,
+      "first_seen": "2026-09-12T06:40:05Z",
+      "last_seen": "2026-09-12T07:39:55Z",
+      "top_tables": [
+        "analytics.events"
+      ]
+    },
+    {
+      "family_id": "qf_8155f1daff4d0985",
+      "representative_query": "SELECT status, count() FROM shop.orders_34 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "356355002494485"
+      ],
+      "execution_count": 1204,
+      "p95_duration_ms": 234,
+      "p99_duration_ms": 429,
+      "max_memory_usage": 106026511,
+      "p95_read_rows": 128005,
+      "p95_read_bytes": 16106798,
+      "first_seen": "2026-09-12T06:40:34Z",
+      "last_seen": "2026-09-12T07:39:26Z",
+      "top_tables": [
+        "shop.orders_34"
+      ]
+    },
+    {
+      "family_id": "qf_94aed001604ea4ca",
+      "representative_query": "SELECT status, count() FROM shop.orders_15 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "205894001441258"
+      ],
+      "execution_count": 1167,
+      "p95_duration_ms": 392,
+      "p99_duration_ms": 718,
+      "max_memory_usage": 97355354,
+      "p95_read_rows": 64504,
+      "p95_read_bytes": 8116428,
+      "first_seen": "2026-09-12T06:40:15Z",
+      "last_seen": "2026-09-12T07:39:45Z",
+      "top_tables": [
+        "shop.orders_15"
+      ]
+    },
+    {
+      "family_id": "qf_127dcec776b892b0",
+      "representative_query": "SELECT status, count() FROM shop.orders_37 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "380112002660784"
+      ],
+      "execution_count": 1130,
+      "p95_duration_ms": 175,
+      "p99_duration_ms": 320,
+      "max_memory_usage": 119393425,
+      "p95_read_rows": 217313,
+      "p95_read_bytes": 27344282,
+      "first_seen": "2026-09-12T06:40:37Z",
+      "last_seen": "2026-09-12T07:39:23Z",
+      "top_tables": [
+        "shop.orders_37"
+      ]
+    },
+    {
+      "family_id": "qf_25d6acedd7ba2df5",
+      "representative_query": "SELECT status, count() FROM shop.orders_18 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "229651001607557"
+      ],
+      "execution_count": 1093,
+      "p95_duration_ms": 292,
+      "p99_duration_ms": 536,
+      "max_memory_usage": 109629082,
+      "p95_read_rows": 109507,
+      "p95_read_bytes": 13779144,
+      "first_seen": "2026-09-12T06:40:18Z",
+      "last_seen": "2026-09-12T07:39:42Z",
+      "top_tables": [
+        "shop.orders_18"
+      ]
+    },
+    {
+      "family_id": "qf_b6fe89da4f25b720",
+      "representative_query": "SELECT status, count() FROM shop.orders_21 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "253408001773856"
+      ],
+      "execution_count": 1019,
+      "p95_duration_ms": 218,
+      "p99_duration_ms": 400,
+      "max_memory_usage": 123450177,
+      "p95_read_rows": 185908,
+      "p95_read_bytes": 23392656,
+      "first_seen": "2026-09-12T06:40:21Z",
+      "last_seen": "2026-09-12T07:39:39Z",
+      "top_tables": [
+        "shop.orders_21"
+      ]
+    },
+    {
+      "family_id": "qf_482666c6c691404b",
+      "representative_query": "SELECT status, count() FROM shop.orders_24 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "277165001940155"
+      ],
+      "execution_count": 945,
+      "p95_duration_ms": 163,
+      "p99_duration_ms": 299,
+      "max_memory_usage": 139013718,
+      "p95_read_rows": 315614,
+      "p95_read_bytes": 39713379,
+      "first_seen": "2026-09-12T06:40:24Z",
+      "last_seen": "2026-09-12T07:39:36Z",
+      "top_tables": [
+        "shop.orders_24"
+      ]
+    },
+    {
+      "family_id": "qf_d94e43b33dfcc976",
+      "representative_query": "SELECT status, count() FROM shop.orders_27 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "300922002106454"
+      ],
+      "execution_count": 871,
+      "p95_duration_ms": 122,
+      "p99_duration_ms": 223,
+      "max_memory_usage": 57587618,
+      "p95_read_rows": 72514,
+      "p95_read_bytes": 9124418,
+      "first_seen": "2026-09-12T06:40:27Z",
+      "last_seen": "2026-09-12T07:39:33Z",
+      "top_tables": [
+        "shop.orders_27"
+      ]
+    },
+    {
+      "family_id": "qf_eca721d99efe64bb",
+      "representative_query": "SELECT status, count() FROM shop.orders_8 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "150461001053227"
+      ],
+      "execution_count": 834,
+      "p95_duration_ms": 204,
+      "p99_duration_ms": 374,
+      "max_memory_usage": 143737129,
+      "p95_read_rows": 270003,
+      "p95_read_bytes": 33974247,
+      "first_seen": "2026-09-12T06:40:08Z",
+      "last_seen": "2026-09-12T07:39:52Z",
+      "top_tables": [
+        "shop.orders_8"
+      ]
+    },
+    {
+      "family_id": "qf_6a76209fb56852a1",
+      "representative_query": "SELECT status, count() FROM shop.orders_30 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "324679002272753"
+      ],
+      "execution_count": 797,
+      "p95_duration_ms": 91,
+      "p99_duration_ms": 167,
+      "max_memory_usage": 64847772,
+      "p95_read_rows": 123107,
+      "p95_read_bytes": 15490394,
+      "first_seen": "2026-09-12T06:40:30Z",
+      "last_seen": "2026-09-12T07:39:30Z",
+      "top_tables": [
+        "shop.orders_30"
+      ]
+    },
+    {
+      "family_id": "qf_7dcefec61669ede6",
+      "representative_query": "SELECT status, count() FROM shop.orders_11 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "174218001219526"
+      ],
+      "execution_count": 760,
+      "p95_duration_ms": 152,
+      "p99_duration_ms": 279,
+      "max_memory_usage": 59544332,
+      "p95_read_rows": 62035,
+      "p95_read_bytes": 7805814,
+      "first_seen": "2026-09-12T06:40:11Z",
+      "last_seen": "2026-09-12T07:39:49Z",
+      "top_tables": [
+        "shop.orders_11"
+      ]
+    },
+    {
+      "family_id": "qf_fb9dfd8c2cd3dbcc",
+      "representative_query": "SELECT status, count() FROM shop.orders_33 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "348436002439052"
+      ],
+      "execution_count": 723,
+      "p95_duration_ms": 68,
+      "p99_duration_ms": 125,
+      "max_memory_usage": 73023223,
+      "p95_read_rows": 208996,
+      "p95_read_bytes": 26297822,
+      "first_seen": "2026-09-12T06:40:33Z",
+      "last_seen": "2026-09-12T07:39:27Z",
+      "top_tables": [
+        "shop.orders_33"
+      ]
+    },
+    {
+      "family_id": "qf_0ef6dbb28dd57711",
+      "representative_query": "SELECT status, count() FROM shop.orders_14 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "197975001385825"
+      ],
+      "execution_count": 686,
+      "p95_duration_ms": 114,
+      "p99_duration_ms": 209,
+      "max_memory_usage": 67051171,
+      "p95_read_rows": 105316,
+      "p95_read_bytes": 13251819,
+      "first_seen": "2026-09-12T06:40:14Z",
+      "last_seen": "2026-09-12T07:39:46Z",
+      "top_tables": [
+        "shop.orders_14"
+      ]
+    },
+    {
+      "family_id": "qf_8cc5da78a43f64f7",
+      "representative_query": "SELECT status, count() FROM shop.orders_36 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "372193002605351"
+      ],
+      "execution_count": 649,
+      "p95_duration_ms": 375,
+      "p99_duration_ms": 688,
+      "max_memory_usage": 223522588,
+      "p95_read_rows": 354810,
+      "p95_read_bytes": 44645437,
+      "first_seen": "2026-09-12T06:40:36Z",
+      "last_seen": "2026-09-12T07:39:24Z",
+      "top_tables": [
+        "shop.orders_36"
+      ]
+    },
+    {
+      "family_id": "qf_a01eb89f0541003c",
+      "representative_query": "SELECT status, count() FROM shop.orders_17 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "221732001552124"
+      ],
+      "execution_count": 612,
+      "p95_duration_ms": 85,
+      "p99_duration_ms": 156,
+      "max_memory_usage": 75504408,
+      "p95_read_rows": 178793,
+      "p95_read_bytes": 22497424,
+      "first_seen": "2026-09-12T06:40:17Z",
+      "last_seen": "2026-09-12T07:39:43Z",
+      "top_tables": [
+        "shop.orders_17"
+      ]
+    },
+    {
+      "family_id": "qf_3146958b7cac8967",
+      "representative_query": "SELECT status, count() FROM shop.orders_20 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "245489001718423"
+      ],
+      "execution_count": 538,
+      "p95_duration_ms": 469,
+      "p99_duration_ms": 860,
+      "max_memory_usage": 231117444,
+      "p95_read_rows": 303535,
+      "p95_read_bytes": 38193555,
+      "first_seen": "2026-09-12T06:40:20Z",
+      "last_seen": "2026-09-12T07:39:40Z",
+      "top_tables": [
+        "shop.orders_20"
+      ]
+    },
+    {
+      "family_id": "qf_c26e7277f4181292",
+      "representative_query": "SELECT status, count() FROM shop.orders_23 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "269246001884722"
+      ],
+      "execution_count": 464,
+      "p95_duration_ms": 350,
+      "p99_duration_ms": 642,
+      "max_memory_usage": 95742372,
+      "p95_read_rows": 69739,
+      "p95_read_bytes": 8775228,
+      "first_seen": "2026-09-12T06:40:23Z",
+      "last_seen": "2026-09-12T07:39:37Z",
+      "top_tables": [
+        "shop.orders_23"
+      ]
+    },
+    {
+      "family_id": "qf_d5c7509e5519add7",
+      "representative_query": "SELECT country, count() FROM analytics.events WHERE event_date = ? GROUP BY country",
+      "member_hashes": [
+        "118785000831495"
+      ],
+      "execution_count": 427,
+      "p95_duration_ms": 760,
+      "p99_duration_ms": 910,
+      "max_memory_usage": 87912282,
+      "p95_read_rows": 259670,
+      "p95_read_bytes": 32674059,
+      "first_seen": "2026-09-12T06:40:04Z",
+      "last_seen": "2026-09-12T07:39:56Z",
+      "top_tables": [
+        "analytics.events"
+      ]
+    },
+    {
+      "family_id": "qf_ca576800b0275265",
+      "representative_query": "SELECT * FROM analytics.sessions FINAL WHERE session_id IN (SELECT session_id FROM analytics.events WHERE ts \u003e= ? AND user_id = ?)",
+      "member_hashes": [
+        "102947000720629"
+      ],
+      "execution_count": 412,
+      "p95_duration_ms": 365,
+      "p99_duration_ms": 670,
+      "max_memory_usage": 671088640,
+      "p95_read_rows": 93682,
+      "p95_read_bytes": 11787867,
+      "first_seen": "2026-09-12T06:40:02Z",
+      "last_seen": "2026-09-12T07:39:58Z",
+      "top_tables": [
+        "analytics.sessions"
+      ],
+      "finding_ids": [
+        "resource_hog:family:e4d3e290c502"
+      ]
+    },
+    {
+      "family_id": "qf_53964f646b839bbd",
+      "representative_query": "SELECT status, count() FROM shop.orders_26 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "293003002051021"
+      ],
+      "execution_count": 390,
+      "p95_duration_ms": 262,
+      "p99_duration_ms": 480,
+      "max_memory_usage": 107812750,
+      "p95_read_rows": 118395,
+      "p95_read_bytes": 14897580,
+      "first_seen": "2026-09-12T06:40:26Z",
+      "last_seen": "2026-09-12T07:39:34Z",
+      "top_tables": [
+        "shop.orders_26"
+      ]
+    },
+    {
+      "family_id": "qf_66ef2d8acc853702",
+      "representative_query": "SELECT status, count() FROM shop.orders_7 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "142542000997794"
+      ],
+      "execution_count": 353,
+      "p95_duration_ms": 438,
+      "p99_duration_ms": 802,
+      "max_memory_usage": 98995509,
+      "p95_read_rows": 59661,
+      "p95_read_bytes": 7507087,
+      "first_seen": "2026-09-12T06:40:07Z",
+      "last_seen": "2026-09-12T07:39:53Z",
+      "top_tables": [
+        "shop.orders_7"
+      ]
+    },
+    {
+      "family_id": "qf_e4be2c50e2ef24e8",
+      "representative_query": "SELECT status, count() FROM shop.orders_29 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "316760002217320"
+      ],
+      "execution_count": 316,
+      "p95_duration_ms": 195,
+      "p99_duration_ms": 358,
+      "max_memory_usage": 121404858,
+      "p95_read_rows": 200998,
+      "p95_read_bytes": 25291409,
+      "first_seen": "2026-09-12T06:40:29Z",
+      "last_seen": "2026-09-12T07:39:31Z",
+      "top_tables": [
+        "shop.orders_29"
+      ]
+    },
+    {
+      "family_id": "qf_f8170a7743f0c02d",
+      "representative_query": "SELECT status, count() FROM shop.orders_10 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "166299001164093"
+      ],
+      "execution_count": 279,
+      "p95_duration_ms": 327,
+      "p99_duration_ms": 599,
+      "max_memory_usage": 111476014,
+      "p95_read_rows": 101286,
+      "p95_read_bytes": 12744674,
+      "first_seen": "2026-09-12T06:40:10Z",
+      "last_seen": "2026-09-12T07:39:50Z",
+      "top_tables": [
+        "shop.orders_10"
+      ]
+    },
+    {
+      "family_id": "qf_75e6093d5a5aae13",
+      "representative_query": "SELECT status, count() FROM shop.orders_32 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "340517002383619"
+      ],
+      "execution_count": 242,
+      "p95_duration_ms": 146,
+      "p99_duration_ms": 268,
+      "max_memory_usage": 136710542,
+      "p95_read_rows": 341232,
+      "p95_read_bytes": 42936865,
+      "first_seen": "2026-09-12T06:40:32Z",
+      "last_seen": "2026-09-12T07:39:28Z",
+      "top_tables": [
+        "shop.orders_32"
+      ]
+    },
+    {
+      "family_id": "qf_893ee763bb5c4958",
+      "representative_query": "SELECT status, count() FROM shop.orders_13 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "190056001330392"
+      ],
+      "execution_count": 205,
+      "p95_duration_ms": 244,
+      "p99_duration_ms": 448,
+      "max_memory_usage": 125529955,
+      "p95_read_rows": 171951,
+      "p95_read_bytes": 21636452,
+      "first_seen": "2026-09-12T06:40:13Z",
+      "last_seen": "2026-09-12T07:39:47Z",
+      "top_tables": [
+        "shop.orders_13"
+      ]
+    },
+    {
+      "family_id": "qf_070de629d1c6373e",
+      "representative_query": "SELECT status, count() FROM shop.orders_35 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "364274002549918"
+      ],
+      "execution_count": 168,
+      "p95_duration_ms": 109,
+      "p99_duration_ms": 200,
+      "max_memory_usage": 56633508,
+      "p95_read_rows": 78400,
+      "p95_read_bytes": 9865036,
+      "first_seen": "2026-09-12T06:40:35Z",
+      "last_seen": "2026-09-12T07:39:25Z",
+      "top_tables": [
+        "shop.orders_35"
+      ]
+    },
+    {
+      "family_id": "qf_bee77f630b34f6f3",
+      "representative_query": "SELECT user_id, count() FROM analytics.events WHERE event_date \u003e= ? AND event_date \u003c ? AND country IN (?) GROUP BY user_id ORDER BY count() DESC LIMIT ?",
+      "member_hashes": [
+        "87109000609763",
+        "87109000609862"
+      ],
+      "execution_count": 146,
+      "p95_duration_ms": 4820,
+      "p99_duration_ms": 6140,
+      "max_memory_usage": 2039480320,
+      "p95_read_rows": 5200000,
+      "p95_read_bytes": 432013312,
+      "first_seen": "2026-09-12T06:40:00Z",
+      "last_seen": "2026-09-12T07:40:00Z",
+      "top_tables": [
+        "analytics.events"
+      ],
+      "dimensions": {
+        "client_hostname": [
+          {
+            "value": "rpt-worker-3",
+            "execution_count": 80,
+            "ratio": 0.5479
+          },
+          {
+            "value": "rpt-worker-4",
+            "execution_count": 66,
+            "ratio": 0.4521
+          }
+        ],
+        "client_name": [
+          {
+            "value": "clickhouse-jdbc",
+            "execution_count": 100,
+            "ratio": 0.6849
+          },
+          {
+            "value": "",
+            "execution_count": 46,
+            "ratio": 0.3151
+          }
+        ],
+        "user": [
+          {
+            "value": "reporting_svc",
+            "execution_count": 137,
+            "ratio": 0.9384
+          },
+          {
+            "value": "analyst_kb",
+            "execution_count": 5,
+            "ratio": 0.0342
+          },
+          {
+            "value": "dashboards",
+            "execution_count": 3,
+            "ratio": 0.0205
+          },
+          {
+            "value": "ops_admin",
+            "execution_count": 1,
+            "ratio": 0.0068
+          }
+        ]
+      },
+      "finding_ids": [
+        "resource_hog:family:4b987cf6d92a",
+        "skew:user:618654e3e145"
+      ]
+    },
+    {
+      "family_id": "qf_1a66c45032c7d283",
+      "representative_query": "SELECT status, count() FROM shop.orders_16 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "213813001496691"
+      ],
+      "execution_count": 131,
+      "p95_duration_ms": 182,
+      "p99_duration_ms": 334,
+      "max_memory_usage": 141355696,
+      "p95_read_rows": 291919,
+      "p95_read_bytes": 36731895,
+      "first_seen": "2026-09-12T06:40:16Z",
+      "last_seen": "2026-09-12T07:39:44Z",
+      "top_tables": [
+        "shop.orders_16"
+      ]
+    },
+    {
+      "family_id": "qf_449f73b1ddae24ac",
+      "representative_query": "INSERT INTO analytics.daily_rollup SELECT toDate(ts), country, uniqExact(user_id) FROM analytics.events WHERE ts \u003e= ? AND ts \u003c ? GROUP BY ?, ?",
+      "member_hashes": [
+        "95028000665196"
+      ],
+      "execution_count": 61,
+      "p95_duration_ms": 1380,
+      "p99_duration_ms": 2050,
+      "max_memory_usage": 78069898,
+      "p95_read_rows": 1400000,
+      "p95_read_bytes": 19246235,
+      "first_seen": "2026-09-12T06:40:01Z",
+      "last_seen": "2026-09-12T07:39:59Z",
+      "top_tables": [
+        "analytics.daily_rollup",
+        "analytics.events"
+      ],
+      "attribution": {
+        "family_id": "qf_449f73b1ddae24ac",
+        "sampled_spans": 240,
+        "with_log_comment_app": 29,
+        "with_log_comment_query_name": 0,
+        "app_ratio": 0.1208,
+        "query_name_ratio": 0
+      },
+      "finding_ids": [
+        "attribution_gap:family:7c07f1a4d6b0",
+        "resource_hog:family:216a84d302e2"
+      ]
+    },
+    {
+      "family_id": "qf_ab8ea13caa335bae",
+      "representative_query": "SELECT status, count() FROM shop.orders_19 WHERE created_at \u003e= ? AND created_at \u003c ? GROUP BY status",
+      "member_hashes": [
+        "237570001662990"
+      ],
+      "execution_count": 57,
+      "p95_duration_ms": 136,
+      "p99_duration_ms": 250,
+      "max_memory_usage": 58557802,
+      "p95_read_rows": 67070,
+      "p95_read_bytes": 8439402,
+      "first_seen": "2026-09-12T06:40:19Z",
+      "last_seen": "2026-09-12T07:39:41Z",
+      "top_tables": [
+        "shop.orders_19"
+      ]
+    }
+  ],
+  "analyzer_runs": [
+    {
+      "name": "coverage",
+      "findings": 1,
+      "duration_ms": 0
+    },
+    {
+      "name": "resource_hog",
+      "findings": 3,
+      "duration_ms": 0
+    },
+    {
+      "name": "attribution_gap",
+      "findings": 1,
+      "duration_ms": 0
+    },
+    {
+      "name": "skew",
+      "findings": 2,
+      "duration_ms": 0
+    }
+  ],
+  "warnings": [
+    "config: example warning"
+  ]
+}
+</script>
+<script>(function () {
+  var tip = document.getElementById('tip');
+  function target(e) {
+    return e.target.closest ? e.target.closest('[data-tip]') : null;
+  }
+  function place(x, y) {
+    var pad = 14, w = tip.offsetWidth, h = tip.offsetHeight;
+    var left = x + pad, top = y + pad;
+    if (left + w > window.innerWidth - 8) left = Math.max(8, x - w - pad);
+    if (top + h > window.innerHeight - 8) top = Math.max(8, y - h - pad);
+    tip.style.left = left + 'px';
+    tip.style.top = top + 'px';
+  }
+  function show(el, x, y) {
+    // Marks in one row share a heading, kept on the row to save space.
+    var row = el.closest('[data-tip-row]');
+    tip.textContent = (row ? row.getAttribute('data-tip-row') + '\n' : '') + el.getAttribute('data-tip');
+    tip.hidden = false;
+    place(x, y);
+  }
+  function hide() { tip.hidden = true; }
+
+  document.addEventListener('pointerover', function (e) {
+    var el = target(e);
+    if (el) show(el, e.clientX, e.clientY); else hide();
+  });
+  document.addEventListener('pointermove', function (e) {
+    if (!tip.hidden && target(e)) place(e.clientX, e.clientY);
+  });
+  document.addEventListener('focusin', function (e) {
+    var el = target(e);
+    if (!el) return;
+    var r = el.getBoundingClientRect();
+    show(el, r.left + r.width / 2, r.top + r.height / 2);
+  });
+  document.addEventListener('focusout', hide);
+  document.addEventListener('scroll', hide, true);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
+})();
+</script>
+</body>
+</html>
