@@ -28,8 +28,8 @@ func TestFailOpen_ClearsStateSoGateFailsOpen(t *testing.T) {
 }
 
 // TestSessionExpiry_DropsCandidateBeforeBackoff pins the fail-open contract for
-// the reconnect window. handleSessionExpiry demotes then calls dropCandidate
-// before its backoff sleep, so during the sleep Joined()==false and the export
+// the reconnect window. handleSessionExpiry calls dropCandidate before its
+// backoff sleep, so during the sleep Joined()==false and the export
 // gate keeps exporting through the partition — rather than leaving a stale
 // joined-follower (Joined()==true, IsLeader()==false) that skips for the whole
 // backoff window. This reproduces that state transition without a live Keeper.
@@ -41,8 +41,9 @@ func TestSessionExpiry_DropsCandidateBeforeBackoff(t *testing.T) {
 	le.isLeader.Store(true) // had been the leader before the session expired
 
 	// The state transition handleSessionExpiry performs before sleeping.
-	le.handleDemotion()
-	le.dropCandidate()
+	if !le.dropCandidate() {
+		t.Error("dropCandidate must return true while the election is open")
+	}
 
 	if le.Joined() {
 		t.Error("Joined() must be false after dropCandidate so the gate exports during reconnect")
@@ -134,8 +135,8 @@ func TestRejoinWithRetry_BailsWhenClosed(t *testing.T) {
 	if le.rejoinWithRetry(context.Background(), false, false) {
 		t.Error("rejoinWithRetry must return false (no rejoin) once closed")
 	}
-	// Bailed before handleDemotion/dropCandidate, so candidate state is left
-	// exactly as Resign left it — rejoin never ran.
+	// dropCandidate returned at its closed check, so candidate state is exactly
+	// as Resign left it.
 	if !le.Joined() {
 		t.Error("rejoinWithRetry must not alter candidate state when closed (Resign owns cleanup)")
 	}

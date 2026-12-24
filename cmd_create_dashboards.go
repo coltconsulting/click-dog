@@ -40,58 +40,55 @@ type dashboardDef struct {
 	name        string // short name for --dashboard flag
 	filename    string // path under dashboards/
 	description string
-	// prerequisites is the post-import checklist printed after the dashboard
-	// is created. Each shipped dashboard reads a different data surface, so a
-	// fresh import can render blank ("No data") unless the matching ingestion
-	// is wired up. Surfacing the requirement at import time is the whole point
-	// of issue #178 — TestCreateDashboards_* pins the Health wording.
-	prerequisites []string
+	// ifEmpty lists the steps printed after an import, in order, for a
+	// dashboard that shows no data. Each one is something to run or set.
+	ifEmpty []string
 }
+
+const (
+	installedCLI    = "sudo -u click-dog /usr/local/bin/click-dog "
+	installedConfig = " --config /etc/click-dog/click-dog.yaml"
+
+	// check only proves that the Agent or Collector accepts a connection, so
+	// the test span is what shows whether data reaches Datadog.
+	stepRunCheck   = "On the Click-Dog host, run this and fix anything that fails:\n       " + installedCLI + "check" + installedConfig
+	stepTestExport = "Send a test span, then search Datadog traces for `@click_dog.test:true`. If it is not there, check the Datadog Agent or Collector:\n       " + installedCLI + "test export" + installedConfig
+	stepSetService = "Set the `service` filter at the top of the dashboard to `service_name` from `exporters.otel` (default: click-dog-monitor)."
+)
 
 var shippedDashboards = []dashboardDef{
 	{
 		name:        "query",
 		filename:    "datadog-query-analysis.json",
-		description: "Application query analysis (span-based) — traces grouped by app and query name",
-		prerequisites: []string{
-			"Reads exported spans (traces). Make sure click-dog is exporting to a",
-			"collector that forwards to Datadog (exporters.otel in your config).",
-			"Widgets filter on the `service` template variable (default",
-			"click-dog-monitor) — set it to your exporters.otel service_name.",
-		},
+		description: "Slow queries: how long they take, which fail, and who runs them",
+		ifEmpty:     []string{stepRunCheck, stepTestExport, stepSetService},
 	},
 	{
 		name:        "activity",
 		filename:    "datadog-user-activity.json",
-		description: "Exported user activity (span-based) — searchable user, database, table, and operation relationships",
-		prerequisites: []string{
-			"Reads exported root query spans (traces) with query_log enrichment.",
-			"Keep `monitor.enrich_from_query_log: true` and make sure click-dog can",
-			"read system.query_log; user/database/table/operation fields come from it.",
-			"Widgets filter on the `service` template variable (default",
-			"click-dog-monitor) — set it to your exporters.otel service_name.",
-			"Counts are the qualified/exported stream selected by duration and filters,",
-			"not total ClickHouse traffic or a complete audit log.",
+		description: "Which users run which queries, databases, and tables",
+		ifEmpty: []string{
+			"If the config has `monitor.enrich_from_query_log: false`, change it to `true` and restart Click-Dog. This dashboard needs query_log data.",
+			stepRunCheck,
+			stepTestExport,
+			stepSetService,
 		},
 	},
 	{
 		name:        "health",
 		filename:    "datadog-clickdog-health.json",
-		description: "Click-dog self-monitoring (metrics-based) — cycles, exports, errors, backoff, circuit breaker",
-		prerequisites: []string{
-			"Reads click-dog's own self-metrics over OTLP — not trace spans.",
-			"Enable `metrics.otlp.enabled: true`; by default it reuses",
-			"`exporters.otel[0]` so metrics flow to the same OTLP collector as spans.",
-			"Set `metrics.otlp.host` in containers if you want a stable host.name",
-			"dashboard variable instead of the container/pod hostname.",
-			"Prometheus-only users can still scrape :9090/metrics with the legacy",
-			"Datadog Agent OpenMetrics rename list documented in docs/integrations/datadog/self-monitoring.md.",
+		description: "Whether Click-Dog itself is working: exports, errors, and circuit breaker",
+		ifEmpty: []string{
+			"Set `metrics.otlp.enabled: true` and restart Click-Dog.",
+			stepRunCheck,
+			"If `metrics.otlp.inherit_otel_connection` is false, also check `metrics.otlp.collector_address`. The command above does not test it.",
+			"Search the Datadog Metrics Explorer for `click_dog.`. If nothing is there, check the Datadog Agent or Collector.",
+			"If the Datadog Agent scrapes /metrics instead, follow https://click-dog.com/integrations/datadog/self-monitoring/",
 		},
 	},
 }
 
-// onExistsActions are the valid --on-exists values (merge is a separate,
-// not-yet-implemented capability — see docs/development/specs/dashboard-updates.md).
+// onExistsActions are the valid --on-exists values. Merge is not implemented.
 var onExistsActions = map[string]bool{"skip": true, "overwrite": true, "new": true}
 
 func runCreateDashboards(args []string, out, errOut io.Writer) int {
@@ -107,18 +104,14 @@ func runCreateDashboards(args []string, out, errOut io.Writer) int {
 
 Creates one or more of the Click-Dog dashboards via the Datadog API:
 
-  query    — Application query analysis (span-based)
-             Traces grouped by app and query_name via log_comment tagging
-  activity — Exported user activity (span-based)
-             Searchable user, database, table, and operation relationships
-  health   — Click-Dog self-monitoring (metrics-based)
-             Cycles, exports, errors, backoff, circuit breaker state
-             Needs metrics.otlp.enabled and an OTLP-capable collector;
-             a post-import checklist is printed after creation.
+  query    — Slow queries: how long they take, which fail, and who runs them
+  activity — Which users run which queries, databases, and tables
+  health   — Whether Click-Dog itself is working: exports, errors, and
+             circuit breaker (needs metrics.otlp.enabled: true)
 
 Re-running is safe: each dashboard is stamped with a version marker, so a
 later run detects an already-imported dashboard. If it matches this build it
-is left untouched; if it differs you are offered overwrite / new / skip
+is left untouched; if it differs the command offers overwrite / new / skip
 (prompted on a terminal, or set --on-exists for headless use).
 
 Required environment variables:
@@ -126,10 +119,13 @@ Required environment variables:
   DD_APP_KEY   Datadog application key
   DD_SITE      Trusted Datadog API hostname (default: datadoghq.com)
 
-Your keys are sent directly to Datadog and are NOT stored by click-dog.
+click-dog sends the keys directly to Datadog and does NOT store them.
+read -rs keeps them out of shell history. It waits for the API key and
+Enter, then the application key and Enter, and shows neither:
+  IFS= read -rs DD_API_KEY && IFS= read -rs DD_APP_KEY && export DD_API_KEY DD_APP_KEY && click-dog create-dashboards
 
 Usage:
-  DD_API_KEY=... DD_APP_KEY=... click-dog create-dashboards [flags]
+  click-dog create-dashboards [flags]
 
 Flags:
 `)
@@ -142,6 +138,10 @@ Flags:
 		}
 		return 2
 	}
+	if err := rejectLeftoverArgs("click-dog create-dashboards", fs, args); err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
+		return 2
+	}
 
 	if *onExists != "" && !onExistsActions[*onExists] {
 		_, _ = fmt.Fprintf(errOut, "Error: invalid --on-exists %q (expected one of: skip, overwrite, new)\n", *onExists)
@@ -152,7 +152,11 @@ Flags:
 	appKey := os.Getenv("DD_APP_KEY")
 	if apiKey == "" || appKey == "" {
 		_, _ = fmt.Fprintln(errOut, "Error: DD_API_KEY and DD_APP_KEY environment variables are required.")
-		_, _ = fmt.Fprintln(errOut, "Usage: DD_API_KEY=... DD_APP_KEY=... click-dog create-dashboards")
+		_, _ = fmt.Fprintln(errOut, "read -rs keeps them out of shell history. It waits for the API key and")
+		_, _ = fmt.Fprintln(errOut, "Enter, then the application key and Enter, and shows neither:")
+		// One line: a shell without bracketed paste would give a second
+		// pasted line to read as a key.
+		_, _ = fmt.Fprintln(errOut, "  IFS= read -rs DD_API_KEY && IFS= read -rs DD_APP_KEY && export DD_API_KEY DD_APP_KEY && click-dog create-dashboards")
 		return 1
 	}
 
@@ -214,7 +218,7 @@ Flags:
 }
 
 // validateDatadogSite accepts a strict DNS hostname without encoding Datadog's
-// evolving site catalogue. DD_SITE is trusted operator configuration; this
+// evolving site catalog. DD_SITE is trusted operator configuration; this
 // validation prevents URL-authority smuggling through userinfo, ports, paths,
 // or encoded delimiters while allowing future and custom Datadog sites.
 func validateDatadogSite(raw string) (string, error) {
@@ -403,13 +407,19 @@ func resolveOnExists(opts reconcileOpts, d dashboardDef, out io.Writer) string {
 }
 
 // promptOnExists asks how to handle an existing, differing dashboard,
-// re-prompting on unrecognized input and defaulting to skip on EOF. The caller
-// has already printed the live-vs-build difference.
+// re-prompting on unrecognized input and defaulting to skip on EOF or an
+// over-long line. The caller has already printed the live-vs-build difference.
 func promptOnExists(in io.Reader, out io.Writer, d dashboardDef) string {
 	r := bufio.NewReader(in)
 	for {
 		_, _ = fmt.Fprintf(out, "  [%s] [o]verwrite in place, create [n]ew copy, or [s]kip? [s] ", d.name)
-		line, err := r.ReadString('\n')
+		line, err := readPromptLine(r)
+		if errors.Is(err, errPromptLineTooLong) {
+			// The rest of the line cannot be skipped when it never ends, so
+			// stop asking and take the safe default.
+			_, _ = fmt.Fprintf(out, "\n  [%s] %v; skipping\n", d.name, err)
+			return "skip"
+		}
 		switch strings.ToLower(strings.TrimSpace(line)) {
 		case "o", "overwrite":
 			return "overwrite"
@@ -590,27 +600,31 @@ func urlFromResponse(respBody []byte) string {
 // falling back to the /dashboard/<id> form when the response omitted it.
 func dashLink(site, urlPath, id string) string {
 	if urlPath != "" {
-		return "https://app." + site + urlPath
+		return "https://" + datadogAppHost(site) + urlPath
 	}
 	if id != "" {
-		return "https://app." + site + "/dashboard/" + id
+		return "https://" + datadogAppHost(site) + "/dashboard/" + id
 	}
 	return ""
 }
 
-// printDashboardChecklist emits the post-import "make sure data shows up"
-// checklist for a freshly created dashboard. Both shipped dashboards read a
-// different surface (query → exported spans, health → click-dog's own
-// /metrics), so a successful API import can still render blank unless the
-// matching ingestion is configured. Printing the requirement right after the
-// "created" line is the import-time guidance issue #178 asked for.
-func printDashboardChecklist(d dashboardDef, out io.Writer) {
-	if len(d.prerequisites) == 0 {
-		return
+// datadogAppHost returns the web app's hostname for a Datadog site. The app is
+// on app.<site> for the sites named by a bare domain, such as datadoghq.eu, and
+// on the site itself for the others, such as us5.datadoghq.com. See
+// https://docs.datadoghq.com/getting_started/site/.
+func datadogAppHost(site string) string {
+	if strings.Count(site, ".") > 1 {
+		return site
 	}
-	_, _ = fmt.Fprintf(out, "  [%s] After import — confirm data shows up:\n", d.name)
-	for _, line := range d.prerequisites {
-		_, _ = fmt.Fprintf(out, "  [%s]   %s\n", d.name, line)
+	return "app." + site
+}
+
+// printDashboardChecklist prints what to do if an imported dashboard is empty.
+// A successful import says nothing about whether the data is there.
+func printDashboardChecklist(d dashboardDef, out io.Writer) {
+	_, _ = fmt.Fprintln(out, "  If the dashboard is empty after a few minutes:")
+	for i, step := range d.ifEmpty {
+		_, _ = fmt.Fprintf(out, "    %d. %s\n", i+1, step)
 	}
 }
 

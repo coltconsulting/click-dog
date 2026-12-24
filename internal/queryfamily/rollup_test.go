@@ -197,6 +197,7 @@ func TestRollupCoalescesExactGroupsBeforeClustering(t *testing.T) {
 			FailedCount:         1,
 			P95DurationMs:       120,
 			P99DurationMs:       180,
+			TotalDurationMs:     700,
 			TopExceptions:       []model.QueryExceptionCount{{Code: 241, Count: 1}},
 			MaxMemoryUsage:      1024,
 			P95ReadRows:         1000,
@@ -215,6 +216,7 @@ func TestRollupCoalescesExactGroupsBeforeClustering(t *testing.T) {
 			FailedCount:         1,
 			P95DurationMs:       150,
 			P99DurationMs:       220,
+			TotalDurationMs:     600,
 			TopExceptions:       []model.QueryExceptionCount{{Code: 241, Count: 1}},
 			MaxMemoryUsage:      2048,
 			P95ReadRows:         1200,
@@ -232,6 +234,7 @@ func TestRollupCoalescesExactGroupsBeforeClustering(t *testing.T) {
 			SuccessfulCount:     11,
 			P95DurationMs:       90,
 			P99DurationMs:       140,
+			TotalDurationMs:     900,
 			MaxMemoryUsage:      512,
 			P95ReadRows:         800,
 			P95ReadBytes:        6000,
@@ -271,6 +274,9 @@ func TestRollupCoalescesExactGroupsBeforeClustering(t *testing.T) {
 	}
 	if family.Stats.ExecutionCount != 23 {
 		t.Errorf("ExecutionCount = %d, want coalesced sum 23", family.Stats.ExecutionCount)
+	}
+	if family.Stats.TotalDurationMs != 2200 {
+		t.Errorf("TotalDurationMs = %d, want coalesced sum 2200", family.Stats.TotalDurationMs)
 	}
 	if family.Stats.P95DurationMs != 150 {
 		t.Errorf("P95DurationMs = %.1f, want conservative max 150", family.Stats.P95DurationMs)

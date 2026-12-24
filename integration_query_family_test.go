@@ -105,7 +105,7 @@ func TestIntegration_QueryFamilies_AggregateExactClusterFixtures(t *testing.T) {
 	defer reader.Close()
 
 	ctx := context.Background()
-	logs, err := reader.FetchQueryLogByQueryIDs(ctx, queryIDs, 1)
+	logs, err := reader.FetchQueryLogByQueryIDs(ctx, queryIDs, 1, uint64(fixture.WindowStart.UnixMicro()))
 	if err != nil {
 		t.Fatalf("FetchQueryLogByQueryIDs: %v", err)
 	}
@@ -113,12 +113,10 @@ func TestIntegration_QueryFamilies_AggregateExactClusterFixtures(t *testing.T) {
 		t.Fatalf("cluster enrichment returned %d query IDs, want %d exact fixtures", len(logs), len(queryIDs))
 	}
 
-	var wantHash uint64
+	var wantHash, wantDuration uint64
 	for _, queryID := range queryIDs {
-		log, ok := logs[queryID]
-		if !ok {
-			t.Fatalf("cluster enrichment omitted fixture query %q", queryID)
-		}
+		log := onlyRow(t, logs, queryID)
+		wantDuration += log.QueryDurationMs
 		if log.NormalizedQueryHash == 0 {
 			t.Fatalf("fixture query %q has zero normalized hash", queryID)
 		}
@@ -162,6 +160,9 @@ func TestIntegration_QueryFamilies_AggregateExactClusterFixtures(t *testing.T) {
 	if rollup.Stats.ExecutionCount != wantExecutions || rollup.Stats.SuccessfulCount != wantExecutions || rollup.Stats.FailedCount != 0 {
 		t.Errorf("rollup stats = %+v, want %d successful executions and no failures", rollup.Stats, wantExecutions)
 	}
+	if wantDuration == 0 || rollup.Stats.TotalDurationMs != wantDuration {
+		t.Errorf("total duration = %dms, want %dms, the sum of the fixture rows", rollup.Stats.TotalDurationMs, wantDuration)
+	}
 	if rollup.FamilyID == "" {
 		t.Error("rollup has empty stable family ID")
 	}
@@ -170,11 +171,10 @@ func TestIntegration_QueryFamilies_AggregateExactClusterFixtures(t *testing.T) {
 	}
 
 	counts, err := reader.FetchQueryFamilyDimensionCounts(ctx, chreader.QueryFamilyDimensionCountOptions{
-		StartTime:         fixture.WindowStart,
-		EndTime:           fixture.WindowEnd,
-		MinExecutionCount: wantExecutions,
-		ExactGroupLimit:   10,
-		TopK:              5,
+		StartTime: fixture.WindowStart,
+		EndTime:   fixture.WindowEnd,
+		Families:  [][]uint64{rollup.MemberHashesSorted},
+		TopK:      5,
 	})
 	if err != nil {
 		t.Fatalf("FetchQueryFamilyDimensionCounts: %v", err)
@@ -211,5 +211,69 @@ func TestIntegration_QueryFamilies_AggregateExactClusterFixtures(t *testing.T) {
 		if !found {
 			t.Errorf("missing %s dimension count", dimension)
 		}
+	}
+}
+
+// TestIntegration_QueryFamilies_DimensionLimitAppliesToTheFamily pins that the
+// dimension read adds up a family's queries before it limits the values. The
+// client "main" has most of the family's executions but not most of the second
+// query's, so a limit per query would lose one of them.
+func TestIntegration_QueryFamilies_DimensionLimitAppliesToTheFamily(t *testing.T) {
+	conns := waitForAllClickHouse(t, 30*time.Second)
+	for _, conn := range conns {
+		defer conn.Close()
+	}
+	conn := conns[0]
+
+	marker := newIntegrationFixtureMarker()
+	windowStart := time.Now().Add(-clockSkewMargin)
+	shapes := []string{normalizedShapeExpression(marker), normalizedShapeExpression(newIntegrationFixtureMarker())}
+	runs := []struct {
+		shape  int
+		client string
+	}{{0, "main"}, {0, "main"}, {1, "main"}, {1, "other"}, {1, "other"}}
+
+	queryIDs := make([]string, len(runs))
+	for i, run := range runs {
+		queryIDs[i] = integrationFixtureQueryID(marker, i)
+		info := clickhouse.ClientInfo{Comment: []string{run.client}}
+		ctx := clickhouse.Context(context.Background(), clickhouse.WithQueryID(queryIDs[i]), clickhouse.WithClientInfo(info))
+		if err := conn.Exec(ctx, "SELECT "+shapes[run.shape]); err != nil {
+			t.Fatalf("seed query %d: %v", i, err)
+		}
+	}
+	if err := conn.Exec(context.Background(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatalf("flush logs: %v", err)
+	}
+	waitForRowCount(t, conn, "family dimension rows", fmt.Sprintf(
+		"SELECT count() FROM system.query_log WHERE query_id IN (%s) AND type = 'QueryFinish'", sqlStringList(queryIDs),
+	), uint64(len(runs)), 5*time.Second)
+
+	reader := newClusterCHReader(t, 1, "test_cluster")
+	defer reader.Close()
+	ctx := context.Background()
+	logs, err := reader.FetchQueryLogByQueryIDs(ctx, queryIDs, 1, uint64(windowStart.UnixMicro()))
+	if err != nil {
+		t.Fatalf("FetchQueryLogByQueryIDs: %v", err)
+	}
+	family := []uint64{onlyRow(t, logs, queryIDs[0]).NormalizedQueryHash, onlyRow(t, logs, queryIDs[2]).NormalizedQueryHash}
+	if family[0] == family[1] {
+		t.Fatalf("both fixture queries have hash %d, want two", family[0])
+	}
+
+	counts, err := reader.FetchQueryFamilyDimensionCounts(ctx, chreader.QueryFamilyDimensionCountOptions{
+		StartTime: windowStart, EndTime: time.Now().Add(clockSkewMargin), Families: [][]uint64{family}, TopK: 1,
+	})
+	if err != nil {
+		t.Fatalf("FetchQueryFamilyDimensionCounts: %v", err)
+	}
+	var clients []chreader.QueryFamilyDimensionCount
+	for _, count := range counts {
+		if count.Dimension == chreader.QueryFamilyDimensionClient {
+			clients = append(clients, count)
+		}
+	}
+	if len(clients) != 1 || clients[0].NormalizedQueryHash != family[0] || clients[0].ExecutionCount != 3 || !strings.Contains(clients[0].Value, "main") {
+		t.Errorf("client counts = %+v, want only \"main\" with 3 executions under hash %d", clients, family[0])
 	}
 }

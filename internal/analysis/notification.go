@@ -138,18 +138,9 @@ func BuildNotificationSummary(report AnalysisReport, comparison *BaselineCompari
 		conditions = append(conditions, condition)
 	}
 
+	// The sort is stable, so the cap keeps the findings the report lists first.
 	sort.SliceStable(conditions, func(i, j int) bool {
-		a, b := conditions[i], conditions[j]
-		if severityRank(a.Severity) != severityRank(b.Severity) {
-			return severityRank(a.Severity) < severityRank(b.Severity)
-		}
-		if a.Analyzer != b.Analyzer {
-			return a.Analyzer < b.Analyzer
-		}
-		if a.FamilyID != b.FamilyID {
-			return a.FamilyID < b.FamilyID
-		}
-		return a.ConditionKey < b.ConditionKey
+		return severityRank(conditions[i].Severity) < severityRank(conditions[j].Severity)
 	})
 	summary.EligibleFindingCount = len(conditions)
 	if len(conditions) > 0 {

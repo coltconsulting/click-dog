@@ -8,7 +8,7 @@
        build build-all build-amd64 build-arm64 \
        build-site build-docker build-docker-multiarch \
        print-version print-tag \
-       fmt tidy clean run dev-setup
+       fmt tidy clean run run-demo run-demo-down dev-setup
 
 check-fast: check-fmt test ## Fast local gate (format + unit tests)
 
@@ -57,8 +57,8 @@ check-fmt:
 
 check-lint: ## Run golangci-lint
 	@$(call require_pinned,golangci-lint,$(GOLANGCI_LINT))
-	@mkdir -p "$(AGENT_CACHE_DIR)/go-build" "$(AGENT_CACHE_DIR)/go-mod" "$(AGENT_CACHE_DIR)/golangci-lint"
-	GOCACHE="$(AGENT_CACHE_DIR)/go-build" GOMODCACHE="$(AGENT_CACHE_DIR)/go-mod" GOLANGCI_LINT_CACHE="$(AGENT_CACHE_DIR)/golangci-lint" $(GOLANGCI_LINT) run
+	@mkdir -p "$(AGENT_CACHE_DIR)/golangci-lint"
+	GOLANGCI_LINT_CACHE="$(AGENT_CACHE_DIR)/golangci-lint" $(GO_CACHED) $(GOLANGCI_LINT) run
 
 # The release gates, the installer, and the publish tooling are all shell, so
 # it is the one language here whose bugs ship straight to an operator. Gated at
@@ -79,8 +79,7 @@ check-workflows:
 # Run the same vulnerability scan that CI enforces.
 check-vuln: ## Run govulncheck
 	@$(call require_pinned,govulncheck,$(GOVULNCHECK))
-	@mkdir -p "$(AGENT_CACHE_DIR)/go-build" "$(AGENT_CACHE_DIR)/go-mod"
-	GOCACHE="$(AGENT_CACHE_DIR)/go-build" GOMODCACHE="$(AGENT_CACHE_DIR)/go-mod" scripts/lib/vulncheck.sh $(GOVULNCHECK)
+	$(GO_CACHED) scripts/lib/vulncheck.sh $(GOVULNCHECK)
 
 # --all covers the change deltas under openspec/changes/ as well as the specs
 # tree; a malformed delta otherwise surfaces only at post-merge `openspec archive`.
@@ -157,6 +156,7 @@ test-scripts: ## Run the installer, release-tooling, and boundary shell suites
 	bash scripts/lib/development-remote-policy_test.sh
 	bash scripts/lib/dco-verify-commits_test.sh
 	bash scripts/lib/tool-pins_test.sh
+	bash scripts/lib/go-cache_test.sh
 	bash scripts/lib/workflow-pins_test.sh
 	@# Internal-only suites are guarded: this file ships publicly, and an
 	@# unconditional call to an export-ignored script fails the public tree.
@@ -185,6 +185,18 @@ test-scripts: ## Run the installer, release-tooling, and boundary shell suites
 	else \
 		echo "skipping site docs-source tests (internal-only; absent from the public archive)"; \
 	fi
+	@if [ -f scripts/site-deploy-local_test.sh ]; then \
+		bash scripts/site-deploy-local_test.sh; \
+	else \
+		echo "skipping local site deploy tests (internal-only; absent from the public archive)"; \
+	fi
+	@if [ ! -f scripts/site-diff_test.py ]; then \
+		echo "skipping site diff tests (internal-only; absent from the public archive)"; \
+	elif ! command -v python3 >/dev/null 2>&1; then \
+		echo "skipping site diff tests (python3 not found)"; \
+	else \
+		python3 scripts/site-diff_test.py; \
+	fi
 	@if [ -x scripts/verify-public-boundary.sh ]; then \
 		bash scripts/verify-public-boundary.sh; \
 	else \
@@ -194,6 +206,11 @@ test-scripts: ## Run the installer, release-tooling, and boundary shell suites
 		bash scripts/publish-to-public_test.sh; \
 	else \
 		echo "skipping publish-gate tests (internal-only; absent from the public archive)"; \
+	fi
+	@if [ -f scripts/release-targets_test.sh ]; then \
+		bash scripts/release-targets_test.sh; \
+	else \
+		echo "skipping release-target tests (internal-only; absent from the public archive)"; \
 	fi
 
 # Start the 3-node ClickHouse cluster + OTEL collector
@@ -250,12 +267,14 @@ test-integration-down:
 
 # All-in-one with teardown guaranteed on success, failure, or interruption.
 # Runs every `integration`-tagged test, including the TestDegradation suite.
+# -count=1 turns off Go's test cache, which does not see the server: a second run
+# on another CLICKHOUSE_VERSION would otherwise repeat the first one's result.
 test-integration: ## Start cluster, run integration tests, always tear down (needs Docker)
 	@set -eu; \
 	cleanup() { trap - EXIT INT TERM; $(MAKE) --no-print-directory test-integration-down; }; \
 	trap cleanup EXIT INT TERM; \
 	$(MAKE) --no-print-directory test-integration-up; \
-	go test -v -race -tags integration -timeout 900s ./...
+	go test -count=1 -v -race -tags integration -timeout 900s ./...
 
 # Build the binary with version injected
 build: ## Build the binary for the current platform (version injected)
@@ -280,8 +299,32 @@ build-site: ## Build the documentation site into target/ (strict)
 		MKDOCS="$(MKDOCS)" scripts/check-site-escape.sh; \
 	fi
 
-build-docker: build ## Build the Docker image for the current platform
-	docker build --build-arg TARGETPLATFORM=. -t $(DOCKER_REPO):$(DOCKER_TAG) .
+# The image runs where the Docker daemon runs, which on macOS and Windows is a
+# Linux VM, not the host, so `build`'s host binary would leave an image that
+# cannot start. Ask the daemon for its platform and build that binary instead.
+# The smoke run fails this target, and so check-release, when the image cannot
+# start or carries a different build.
+build-docker: ## Build click-dog:local for the Docker daemon's platform and smoke-run it
+	@set -e; \
+	platform="$$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}')" || { \
+		echo "FAIL: cannot reach the Docker daemon"; exit 1; \
+	}; \
+	case "$$platform" in \
+		linux/amd64|linux/arm64) ;; \
+		*) echo "FAIL: the Docker daemon runs $$platform; build-docker supports linux/amd64 and linux/arm64"; exit 1 ;; \
+	esac; \
+	ctx="$$(mktemp -d "$${TMPDIR:-/tmp}/click-dog-docker.XXXXXX")"; \
+	trap 'rm -rf "$$ctx"' EXIT; \
+	CGO_ENABLED=0 GOOS=linux GOARCH="$${platform#linux/}" go build -ldflags="-s -w -X main.version=$(VERSION)" -o "$$ctx/$$platform/click-dog"; \
+	docker build --platform "$$platform" --build-arg TARGETPLATFORM="$$platform" \
+		-f Dockerfile -t "$(DOCKER_LOCAL_IMAGE)" "$$ctx"; \
+	out="$$(docker run --rm --pull never --network none "$(DOCKER_LOCAL_IMAGE)" version)" || { \
+		echo "FAIL: $(DOCKER_LOCAL_IMAGE) does not run on $$platform"; exit 1; \
+	}; \
+	if [ "$$out" != "click-dog $(VERSION)" ]; then \
+		echo "FAIL: $(DOCKER_LOCAL_IMAGE) reports '$$out', want 'click-dog $(VERSION)'"; exit 1; \
+	fi; \
+	echo "  [ok] $(DOCKER_LOCAL_IMAGE) ($$platform): $$out"
 
 # Multi-platform images cannot be loaded into the classic Docker daemon.
 # By default this writes an OCI archive; release-docker-manual overrides the
@@ -318,6 +361,16 @@ run: ## Run locally against config.yaml
 		exit 1; }
 	go run . -config config.yaml
 
+# The demo stack is its own Compose project (click-dog-demo) with its own
+# container names and loopback-only host ports, so it can run beside the
+# integration cluster. It stays up after the story ends, for a look around
+# Jaeger; run-demo-down removes it.
+run-demo: build ## Play the query-regression demo on a local 3-shard cluster (needs Docker)
+	@CLICK_DOG="$(CURDIR)/click-dog" demo/run.sh run
+
+run-demo-down: ## Stop the demo cluster and delete its data
+	@demo/run.sh down
+
 # Both fmt and check-fmt operate on tracked/untracked, non-ignored Go files
 # rather than packages, so build-tagged files like integration_helpers_test.go
 # are covered while workspace-local tool caches remain excluded. If they
@@ -338,11 +391,11 @@ clean: ## Remove built binaries and site output
 	rm -rf target/ site/
 
 dev-setup: ## Install the pinned repository-managed development tools
-	@mkdir -p "$(LOCAL_TOOLS_BIN)" "$(AGENT_CACHE_DIR)/go-build" "$(AGENT_CACHE_DIR)/go-mod"
+	@mkdir -p "$(LOCAL_TOOLS_BIN)"
 	curl -sSfL "https://raw.githubusercontent.com/golangci/golangci-lint/$(GOLANGCI_LINT_VERSION)/install.sh" | sh -s -- -b "$(LOCAL_TOOLS_BIN)" "$(GOLANGCI_LINT_VERSION)"
-	GOBIN="$(LOCAL_TOOLS_BIN)" GOCACHE="$(AGENT_CACHE_DIR)/go-build" GOMODCACHE="$(AGENT_CACHE_DIR)/go-mod" go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
-	GOBIN="$(LOCAL_TOOLS_BIN)" GOCACHE="$(AGENT_CACHE_DIR)/go-build" GOMODCACHE="$(AGENT_CACHE_DIR)/go-mod" go install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
-	GOBIN="$(LOCAL_TOOLS_BIN)" GOCACHE="$(AGENT_CACHE_DIR)/go-build" GOMODCACHE="$(AGENT_CACHE_DIR)/go-mod" go install github.com/yannh/kubeconform/cmd/kubeconform@$(KUBECONFORM_VERSION)
+	GOBIN="$(LOCAL_TOOLS_BIN)" $(GO_CACHED) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	GOBIN="$(LOCAL_TOOLS_BIN)" $(GO_CACHED) go install github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION)
+	GOBIN="$(LOCAL_TOOLS_BIN)" $(GO_CACHED) go install github.com/yannh/kubeconform/cmd/kubeconform@$(KUBECONFORM_VERSION)
 	@# shellcheck is a Haskell binary released as a tarball, not a Go module.
 	@# Staged in a temporary file and moved into place only once it answers
 	@# --version. A recipe runs under a plain sh with no -e and no pipefail, so
@@ -352,7 +405,7 @@ dev-setup: ## Install the pinned repository-managed development tools
 	case "$$(uname -m)" in \
 		arm64|aarch64) arch=aarch64 ;; \
 		x86_64|amd64)  arch=x86_64 ;; \
-		*) echo "no pinned shellcheck build for $$(uname -m); install it from your package manager"; exit 1 ;; \
+		*) echo "no pinned shellcheck build for $$(uname -m); install it from a package manager"; exit 1 ;; \
 	esac; \
 	staged="$(LOCAL_TOOLS_BIN)/.shellcheck.$$$$"; \
 	trap 'rm -f "$$staged" "$$staged.tar.xz"' EXIT INT TERM; \
@@ -363,11 +416,11 @@ dev-setup: ## Install the pinned repository-managed development tools
 		&& mv -f "$$staged" "$(LOCAL_TOOLS_BIN)/shellcheck" \
 		|| { echo "FAIL: could not install pinned shellcheck $(SHELLCHECK_VERSION) for $$os.$$arch"; exit 1; }
 	@if [ -f .beads/issues.jsonl ]; then \
-		GOBIN="$(LOCAL_TOOLS_BIN)" GOCACHE="$(AGENT_CACHE_DIR)/go-build" GOMODCACHE="$(AGENT_CACHE_DIR)/go-mod" go install github.com/steveyegge/beads/cmd/bd@v$(BD_VERSION); \
+		GOBIN="$(LOCAL_TOOLS_BIN)" $(GO_CACHED) go install github.com/steveyegge/beads/cmd/bd@v$(BD_VERSION); \
 	else \
 		echo "skipping bd install (internal tracker absent)"; \
 	fi
-	GOCACHE="$(AGENT_CACHE_DIR)/go-build" GOMODCACHE="$(AGENT_CACHE_DIR)/go-mod" go mod download
+	$(GO_CACHED) go mod download
 	@if [ -d openspec ]; then \
 		npm install --ignore-scripts --no-audit --no-fund --prefix "$(AGENT_CACHE_DIR)/npm" @fission-ai/openspec@$(OPENSPEC_VERSION); \
 	else \

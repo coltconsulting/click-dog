@@ -5,12 +5,12 @@
 //
 // It never gates readiness, never crashes, and never de-rotates. It only
 // surfaces the condition via the click_dog_topology_warning gauge, the /status
-// topology_warning field, a throttled WARN log, and a Datadog tile. The Auditor
+// topology_warning field, a throttled WARN log, and the Datadog dashboard. The Auditor
 // only runs when this instance is itself doing cluster reads
 // (clickhouse.use_cluster_queries: true) — a hard no-op otherwise (the caller
 // in main.go skips construction).
 //
-// See docs/development/specs/topology-self-audit.md for the full design.
+// See "Topology self-audit" in docs/operating.md.
 package selfaudit
 
 import (
@@ -247,7 +247,7 @@ func (a *Auditor) evaluate(ctx context.Context) {
 // sibling-count trigger from the original design was dropped: post-leader-gating
 // it counts election *sharers* (the recommended 2–3 instance HA topology, where
 // only the leader exports) rather than the backstop target of cluster instances
-// *not* sharing an election — see docs/development/specs/topology-self-audit.md.
+// *not* sharing an election.
 func (a *Auditor) probe(ctx context.Context, reason string) (indicated map[string]bool, probeWorked bool) {
 	indicated = make(map[string]bool, len(metrics.KnownTopologyReasons))
 

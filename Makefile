@@ -17,12 +17,20 @@
 include scripts/tool-versions.env
 
 PUBLIC_REPO ?= coltconsulting/click-dog
+# The published image name. Only build-docker-multiarch and
+# release-docker-manual use it; build-docker tags DOCKER_LOCAL_IMAGE instead,
+# because a local image under the published name shadows the registry one for
+# every `docker run` that does not pull.
 DOCKER_REPO ?= ghcr.io/coltconsulting/click-dog
 DOCKER_TAG  ?= latest
+DOCKER_LOCAL_IMAGE ?= click-dog:local
 DOCKER_MULTIARCH_OUTPUT ?= type=oci,dest=click-dog-$(DOCKER_TAG).oci.tar
 RSVG_CONVERT ?= rsvg-convert
 AGENT_CACHE_DIR ?= $(CURDIR)/.agent-cache
 LOCAL_TOOLS_BIN := $(AGENT_CACHE_DIR)/bin
+# Runs a command with the shared Go caches, or with private ones under
+# AGENT_CACHE_DIR in a sandbox that cannot write those.
+GO_CACHED := scripts/lib/go-cache.sh "$(AGENT_CACHE_DIR)"
 GOLANGCI_LINT := $(if $(wildcard $(LOCAL_TOOLS_BIN)/golangci-lint),$(LOCAL_TOOLS_BIN)/golangci-lint,golangci-lint)
 GOVULNCHECK := $(if $(wildcard $(LOCAL_TOOLS_BIN)/govulncheck),$(LOCAL_TOOLS_BIN)/govulncheck,govulncheck)
 ACTIONLINT := $(if $(wildcard $(LOCAL_TOOLS_BIN)/actionlint),$(LOCAL_TOOLS_BIN)/actionlint,actionlint)

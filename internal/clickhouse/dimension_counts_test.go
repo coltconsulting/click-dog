@@ -20,11 +20,10 @@ func dimensionCountReader() *ClickHouseReader {
 
 func dimensionCountOpts() QueryFamilyDimensionCountOptions {
 	return QueryFamilyDimensionCountOptions{
-		StartTime:         time.Unix(1000, 0).UTC(),
-		EndTime:           time.Unix(2000, 0).UTC(),
-		MinExecutionCount: 3,
-		ExactGroupLimit:   200,
-		TopK:              5,
+		StartTime: time.Unix(1000, 0).UTC(),
+		EndTime:   time.Unix(2000, 0).UTC(),
+		Families:  [][]uint64{{100, 300}, {200}},
+		TopK:      5,
 	}
 }
 
@@ -51,7 +50,8 @@ func TestQueryFamilyDimensionCountsBuilder_FixedDimensionsOnly(t *testing.T) {
 		"ARRAY JOIN",
 		"['user', 'client_name', 'client_hostname'] AS dimension_name",
 		"[toString(user), toString(client_name), toString(client_hostname)] AS dimension_value",
-		"GROUP BY normalized_query_hash, dimension_name, dimension_value",
+		"toUInt64(transform(normalized_query_hash, ?, ?, 0)) AS family_hash",
+		"GROUP BY family_hash, dimension_name, dimension_value",
 	} {
 		if !strings.Contains(b.query, want) {
 			t.Errorf("dimension SQL missing %q:\n%s", want, b.query)
@@ -68,10 +68,10 @@ func TestQueryFamilyDimensionCountsBuilder_SingleScan(t *testing.T) {
 	r := dimensionCountReader()
 	b := r.queryFamilyDimensionCountsBuilder(dimensionCountOpts())
 
-	// query_log is referenced exactly twice: the main scan and the shared
-	// top-family subquery — not once per dimension.
-	if got := strings.Count(b.query, "system.query_log"); got != 2 {
-		t.Errorf("system.query_log reference count = %d, want 2 (main scan + subquery):\n%s", got, b.query)
+	// query_log is read once, not once per dimension, and the queries are not
+	// chosen again.
+	if got := strings.Count(b.query, "system.query_log"); got != 1 {
+		t.Errorf("system.query_log reference count = %d, want 1:\n%s", got, b.query)
 	}
 	if got := strings.Count(b.query, "ARRAY JOIN"); got != 1 {
 		t.Errorf("ARRAY JOIN count = %d, want 1:\n%s", got, b.query)
@@ -86,9 +86,8 @@ func TestQueryFamilyDimensionCountsBuilder_WhereClauses(t *testing.T) {
 		"event_time >= ?",
 		"event_time <= ?",
 		"type IN ('QueryFinish', 'ExceptionWhileProcessing')",
-		"normalized_query_hash != 0",
+		"normalized_query_hash IN ?",
 		"dimension_value != ''",
-		"HAVING count() >= ?",
 	} {
 		if !strings.Contains(b.query, want) {
 			t.Errorf("dimension SQL missing %q:\n%s", want, b.query)
@@ -102,22 +101,17 @@ func TestQueryFamilyDimensionCountsBuilder_TopKIsLiteralNotParam(t *testing.T) {
 	opts.TopK = 7
 	b := r.queryFamilyDimensionCountsBuilder(opts)
 
-	if !strings.Contains(b.query, "LIMIT 7 BY normalized_query_hash, dimension_name") {
+	if !strings.Contains(b.query, "LIMIT 7 BY family_hash, dimension_name") {
 		t.Errorf("TopK should be formatted as an integer literal in LIMIT n BY:\n%s", b.query)
 	}
 	if strings.Contains(b.query, "LIMIT ? BY") {
 		t.Errorf("TopK must not be a bound parameter in LIMIT n BY:\n%s", b.query)
 	}
-	// The window bounds, min executions, and group limit stay bound params:
-	// start, end (outer) + start, end (subquery) + min + group limit = 6.
-	if len(b.params) != 6 {
-		t.Fatalf("params = %d, want 6 bound runtime values: %#v", len(b.params), b.params)
-	}
-	if b.params[4] != uint64(3) {
-		t.Errorf("min executions param = %#v, want uint64(3)", b.params[4])
-	}
-	if b.params[5] != 200 {
-		t.Errorf("group limit param = %#v, want 200", b.params[5])
+	// The window bounds and the query hashes stay bound params. The first two
+	// lists map each hash to the first hash of its family.
+	hashes, familyHashes := []uint64{100, 300, 200}, []uint64{100, 100, 200}
+	if want := []interface{}{hashes, familyHashes, opts.StartTime, opts.EndTime, hashes}; !reflect.DeepEqual(b.params, want) {
+		t.Errorf("params = %#v, want %#v", b.params, want)
 	}
 }
 
@@ -142,9 +136,8 @@ func TestQueryFamilyDimensionCountsBuilder_AppliesUserFilters(t *testing.T) {
 	r.whitelistUsers = []string{"api", "worker"}
 	b := r.queryFamilyDimensionCountsBuilder(dimensionCountOpts())
 
-	// The whitelist clause appears in both the outer query and the subquery.
-	if got := strings.Count(b.query, "AND user IN ?"); got != 2 {
-		t.Errorf("AND user IN ? count = %d, want 2 (outer + subquery):\n%s", got, b.query)
+	if got := strings.Count(b.query, "AND "+rowUserSQL+" IN ?"); got != 1 {
+		t.Errorf("originating-user whitelist count = %d, want 1:\n%s", got, b.query)
 	}
 }
 
@@ -167,9 +160,9 @@ func TestFetchQueryFamilyDimensionCounts_ScansAndSortsDeterministically(t *testi
 	}
 
 	counts, err := r.FetchQueryFamilyDimensionCounts(context.Background(), QueryFamilyDimensionCountOptions{
-		StartTime:       time.Unix(1000, 0).UTC(),
-		EndTime:         time.Unix(2000, 0).UTC(),
-		ExactGroupLimit: 200,
+		StartTime: time.Unix(1000, 0).UTC(),
+		EndTime:   time.Unix(2000, 0).UTC(),
+		Families:  [][]uint64{{100}, {200}},
 	})
 	if err != nil {
 		t.Fatalf("FetchQueryFamilyDimensionCounts failed: %v", err)
@@ -192,6 +185,18 @@ func TestFetchQueryFamilyDimensionCounts_ScansAndSortsDeterministically(t *testi
 	}
 }
 
+func TestFetchQueryFamilyDimensionCounts_NoQueriesNoRead(t *testing.T) {
+	conn := &fakeConn{}
+	r := dimensionCountReader()
+	r.conn = conn
+	opts := dimensionCountOpts()
+	opts.Families = nil
+	counts, err := r.FetchQueryFamilyDimensionCounts(context.Background(), opts)
+	if err != nil || len(counts) != 0 || conn.queryCalls != 0 {
+		t.Errorf("got %d counts, err %v, %d reads; want none of them", len(counts), err, conn.queryCalls)
+	}
+}
+
 func TestFetchQueryFamilyDimensionCounts_UnsupportedWithoutNormalizedHash(t *testing.T) {
 	r := &ClickHouseReader{queryTimeout: time.Second}
 	_, err := r.FetchQueryFamilyDimensionCounts(context.Background(), QueryFamilyDimensionCountOptions{
@@ -211,12 +216,6 @@ func TestNormalizeQueryFamilyDimensionCountOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if got.MinExecutionCount != 1 {
-		t.Errorf("MinExecutionCount = %d, want default 1", got.MinExecutionCount)
-	}
-	if got.ExactGroupLimit != defaultQueryFamilyExactGroupLimit {
-		t.Errorf("ExactGroupLimit = %d, want default", got.ExactGroupLimit)
-	}
 	if got.TopK != queryfamily.TopKLimit {
 		t.Errorf("TopK = %d, want default %d", got.TopK, queryfamily.TopKLimit)
 	}
@@ -229,13 +228,5 @@ func TestNormalizeQueryFamilyDimensionCountOptions(t *testing.T) {
 	}
 	if _, err := normalizeQueryFamilyDimensionCountOptions(QueryFamilyDimensionCountOptions{StartTime: start, EndTime: end, TopK: maxQueryFamilyDimensionTopK + 1}); err == nil {
 		t.Error("expected error for TopK over the maximum")
-	}
-
-	got, err = normalizeQueryFamilyDimensionCountOptions(QueryFamilyDimensionCountOptions{StartTime: start, EndTime: end, ExactGroupLimit: 999999})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got.ExactGroupLimit != maxQueryFamilyExactGroupLimit {
-		t.Errorf("ExactGroupLimit = %d, want clamped max %d", got.ExactGroupLimit, maxQueryFamilyExactGroupLimit)
 	}
 }

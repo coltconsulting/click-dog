@@ -178,6 +178,10 @@ func TestBuildNotificationSummary_BoundedDeterministicAndPrivate(t *testing.T) {
 	if len(a.Conditions) != MaxNotificationFindingIdentities || a.TruncatedFindingCount != 6 {
 		t.Fatalf("summary bounds = included %d truncated %d", len(a.Conditions), a.TruncatedFindingCount)
 	}
+	// The report lists qf_25 first, so the cap drops qf_05 to qf_00.
+	if first, last := a.Conditions[0].FamilyID, a.Conditions[len(a.Conditions)-1].FamilyID; first != "qf_25" || last != "qf_06" {
+		t.Fatalf("conditions run from %s to %s, want the report's order, qf_25 to qf_06", first, last)
+	}
 	for _, condition := range a.Conditions {
 		if len(condition.NormalizedQueryHashes) != MaxNotificationHashesPerCondition || condition.HashesTruncated != 3 {
 			t.Fatalf("condition hash bounds = %+v", condition)

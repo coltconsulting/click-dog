@@ -2,6 +2,7 @@ package processor
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/coltconsulting/click-dog/internal/model"
@@ -18,6 +19,7 @@ func TestEnrichSpanFromQueryLog_Basic(t *testing.T) {
 		QueryOperation:   "Select",
 		User:             "default",
 		ClientName:       "clickhouse-go",
+		ClientVersion:    "2.30.0",
 		ClientHostname:   "app-server-1",
 		ClientAddress:    "10.0.0.1",
 		QueryDurationMs:  1500,
@@ -40,6 +42,7 @@ func TestEnrichSpanFromQueryLog_Basic(t *testing.T) {
 		"query_log.access_type":       "read",
 		"query_log.user":              "default",
 		"query_log.client_name":       "clickhouse-go",
+		"query_log.client_version":    "2.30.0",
 		"query_log.client_hostname":   "app-server-1",
 		"query_log.client_address":    "10.0.0.1",
 		"query_log.query_duration_ms": "1500",
@@ -50,8 +53,6 @@ func TestEnrichSpanFromQueryLog_Basic(t *testing.T) {
 		"query_log.result_rows":       "100",
 		"query_log.result_bytes":      "4096",
 		"query_log.memory_usage":      "2048000",
-		"query_log.databases_csv":     "default,system",
-		"query_log.tables_csv":        "default.events,system.numbers",
 	}
 	for k, want := range checks {
 		if got := span.Attributes[k]; got != want {
@@ -306,14 +307,15 @@ func TestEnrichSpanFromQueryLog_EmptyValuesOmitted(t *testing.T) {
 
 	for _, key := range []string{
 		"query_log.user",
+		"query_log.initial_user",
 		"query_log.client_name",
+		"query_log.client_version",
+		"query_log.http_user_agent",
 		"query_log.client_hostname",
 		"query_log.client_address",
 		"query_log.exception_code",
 		"query_log.databases",
-		"query_log.databases_csv",
 		"query_log.tables",
-		"query_log.tables_csv",
 		"query_log.normalized_query_hash",
 		"query_log.normalized_query",
 	} {
@@ -333,6 +335,34 @@ func TestEnrichSpanFromQueryLog_EmptyValuesOmitted(t *testing.T) {
 	}
 	if span.Attributes["query_log.read_rows"] != "0" {
 		t.Error("read_rows should be set even when zero")
+	}
+}
+
+func TestEnrichSpanFromQueryLog_HTTPUserAgent(t *testing.T) {
+	const driver = "clickhouse-js/1.4.0 (lv:nodejs/v20.11.0; os:linux)"
+	limit := model.MaxHTTPUserAgentLength
+
+	tests := []struct {
+		name      string
+		userAgent string
+		want      string
+	}{
+		{"driver user agent exported whole", driver, driver},
+		{"oversized value cut and marked", strings.Repeat("x", limit+4), strings.Repeat("x", limit) + "..."},
+		{"whitespace only omitted", "   ", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			span := model.OpenTelemetrySpan{Attributes: map[string]string{}}
+			EnrichSpanFromQueryLog(&span, model.QueryLog{QueryID: "qid-1", HTTPUserAgent: tt.userAgent}, 100000)
+			got, ok := span.Attributes["query_log.http_user_agent"]
+			if got != tt.want || ok != (tt.want != "") {
+				t.Errorf("query_log.http_user_agent: got %q (present=%v), want %q", got, ok, tt.want)
+			}
+			if _, ok := span.Attributes["query_log.client_version"]; ok {
+				t.Error("query_log.client_version should be absent when the client reported none")
+			}
+		})
 	}
 }
 
@@ -362,77 +392,6 @@ func TestEnrichSpanFromQueryLog_MultipleSpansSameTrace(t *testing.T) {
 		if span.Attributes["query_log.read_rows"] != "5000" {
 			t.Errorf("span %d: wrong read_rows", i)
 		}
-	}
-}
-
-// TestQueryLogDedup_ExceptionPreference verifies the dedup logic used in
-// FetchQueryLogByQueryIDs: ExceptionWhileProcessing should be preferred
-// over QueryFinish regardless of which arrives first in the result set.
-// This replicates the exact logic from reader.go to test both orderings.
-func TestQueryLogDedup_ExceptionPreference(t *testing.T) {
-	// dedup replicates the logic from FetchQueryLogByQueryIDs.
-	// The map is keyed by ql.QueryID — test rows must populate QueryID to match.
-	dedup := func(rows []model.QueryLog) map[string]model.QueryLog {
-		result := make(map[string]model.QueryLog)
-		for _, ql := range rows {
-			if existing, ok := result[ql.QueryID]; ok {
-				if existing.QueryKind == "ExceptionWhileProcessing" {
-					continue
-				}
-			}
-			result[ql.QueryID] = ql
-		}
-		return result
-	}
-
-	tests := []struct {
-		name     string
-		rows     []model.QueryLog
-		wantKind string
-	}{
-		{
-			name: "exception first, finish second — keeps exception",
-			rows: []model.QueryLog{
-				{QueryID: "q1", QueryKind: "ExceptionWhileProcessing", ExceptionCode: 62},
-				{QueryID: "q1", QueryKind: "QueryFinish"},
-			},
-			wantKind: "ExceptionWhileProcessing",
-		},
-		{
-			name: "finish first, exception second — overwrites with exception",
-			rows: []model.QueryLog{
-				{QueryID: "q1", QueryKind: "QueryFinish"},
-				{QueryID: "q1", QueryKind: "ExceptionWhileProcessing", ExceptionCode: 62},
-			},
-			wantKind: "ExceptionWhileProcessing",
-		},
-		{
-			name: "only finish — keeps finish",
-			rows: []model.QueryLog{
-				{QueryID: "q1", QueryKind: "QueryFinish"},
-			},
-			wantKind: "QueryFinish",
-		},
-		{
-			name: "only exception — keeps exception",
-			rows: []model.QueryLog{
-				{QueryID: "q1", QueryKind: "ExceptionWhileProcessing", ExceptionCode: 62},
-			},
-			wantKind: "ExceptionWhileProcessing",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := dedup(tt.rows)
-			ql, ok := result["q1"]
-			if !ok {
-				t.Fatal("expected q1 in result")
-			}
-			if ql.QueryKind != tt.wantKind {
-				t.Errorf("got QueryKind=%q, want %q", ql.QueryKind, tt.wantKind)
-			}
-		})
 	}
 }
 
@@ -472,5 +431,31 @@ func TestUniqueQueryIDs_SkipsEmpty(t *testing.T) {
 
 	if len(ids) != 2 {
 		t.Fatalf("expected 2 unique query IDs (skipping empty), got %d: %v", len(ids), ids)
+	}
+}
+
+// A shard's part of a distributed query runs as the interserver account, so
+// only initial_user names the user who started the query.
+func TestEnrichSpanFromQueryLog_InitialUser(t *testing.T) {
+	tests := []struct {
+		name, user, initialUser string
+		want                    string
+	}{
+		{"distributed query part names who started it", "interserver", "app", "app"},
+		{"client query names its own user", "app", "app", "app"},
+		{"no initial user recorded is not guessed from user", "interserver", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			span := model.OpenTelemetrySpan{Attributes: map[string]string{}}
+			EnrichSpanFromQueryLog(&span, model.QueryLog{QueryID: "qid-1", User: tt.user, InitialUser: tt.initialUser}, 100000)
+			got, set := span.Attributes["query_log.initial_user"]
+			if got != tt.want || set != (tt.want != "") {
+				t.Errorf("query_log.initial_user = %q (set %v), want %q", got, set, tt.want)
+			}
+			if got := span.Attributes["query_log.user"]; got != tt.user {
+				t.Errorf("query_log.user = %q, want %q", got, tt.user)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -161,6 +162,7 @@ func TestOTELExporter_ExportQuery(t *testing.T) {
 		NormalizedQuery:     "SELECT * FROM users WHERE id = ?",
 		User:                "test_user",
 		ClientName:          "clickhouse-client",
+		ClientVersion:       "26.8.59",
 		ClientHostname:      "test-host",
 		ClientAddress:       "192.168.1.100",
 		DatabasesVisited:    []string{"default", "analytics"},
@@ -224,6 +226,7 @@ func TestOTELExporter_ExportQuery(t *testing.T) {
 		"db.normalized_query_hash": "424242",
 		"db.normalized_query":      "SELECT * FROM users WHERE id = ?",
 		"client.name":              "clickhouse-client",
+		"client.version":           "26.8.59",
 		"client.hostname":          "test-host",
 		"client.address":           "192.168.1.100",
 		"db.read_rows":             int64(1000),
@@ -255,6 +258,50 @@ func TestOTELExporter_ExportQuery(t *testing.T) {
 	tables := getStringArrayAttribute(span.Attributes, "db.tables")
 	if len(tables) != 2 || tables[0] != "users" || tables[1] != "events" {
 		t.Errorf("Expected tables ['users', 'events'], got %v", tables)
+	}
+	if _, exists := attrs["user_agent.original"]; exists {
+		t.Error("user_agent.original should be omitted for a query with no user agent")
+	}
+}
+
+// An HTTP query names its driver in the user agent and reports no version of
+// its own; the user agent is client-controlled, so backfill bounds it too.
+func TestOTELExporter_ExportQueryHTTPUserAgent(t *testing.T) {
+	mockCollector, addr, cleanup := startMockOTELServer(t)
+	defer cleanup()
+
+	exporter, err := export.NewOTELExporter(config.OTELConfig{
+		CollectorAddress: addr,
+		ServiceName:      "test-service",
+	})
+	if err != nil {
+		t.Fatalf("Failed to create OTEL exporter: %v", err)
+	}
+	defer func() { _ = exporter.Close(context.Background()) }()
+	waitForOTELExporter(t, exporter)
+
+	limit := model.MaxHTTPUserAgentLength
+	if _, err := exporter.ExportQuery(context.Background(), model.QueryLog{
+		QueryID:         "test-http-query",
+		QueryKind:       "QueryFinish",
+		EventTime:       time.Now(),
+		QueryDurationMs: 10,
+		Query:           "SELECT 1",
+		HTTPUserAgent:   strings.Repeat("x", limit+4),
+	}); err != nil {
+		t.Fatalf("Failed to export query: %v", err)
+	}
+
+	spans := waitForReceivedSpans(t, mockCollector, 1)
+	if len(spans) == 0 {
+		t.Fatal("No spans received by mock collector")
+	}
+	attrs := attributesToMap(spans[0].Attributes)
+	if want := strings.Repeat("x", limit) + "..."; attrs["user_agent.original"] != want {
+		t.Errorf("user_agent.original = %v, want the value cut to %d bytes and marked", attrs["user_agent.original"], limit)
+	}
+	if _, exists := attrs["client.version"]; exists {
+		t.Error("client.version should be omitted when the client reported none")
 	}
 }
 
