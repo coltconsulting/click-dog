@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/coltconsulting/click-dog/internal/model"
 )
 
 // Registry holds the compiled-in analyzers in their stable execution order.
@@ -176,22 +178,45 @@ func roundRatio(r float64) float64 {
 	return math.Round(r*10000) / 10000
 }
 
-// SortFindings applies the stable JSON report order: severity, analyzer,
-// family id, id. Table output sorts differently (severity, analyzer,
-// summary) because it prioritizes human scanning over machine diffs.
-func SortFindings(findings []Finding) {
+// SortFindings puts findings in report order. Within a severity, findings about
+// the whole window come first, because they say how far to trust the rest. Then
+// come the families that took the most query time, so the costliest queries stay
+// inside the table and notification caps. The family id, analyzer, and id break
+// ties and keep one family's findings together.
+func SortFindings(findings []Finding, families []model.QueryFamilyRollup) {
+	queryTime := make(map[string]uint64, len(families))
+	for i := range families {
+		queryTime[families[i].FamilyID] = families[i].Stats.TotalDurationMs
+	}
 	sort.SliceStable(findings, func(i, j int) bool {
 		a, b := findings[i], findings[j]
 		if severityRank(a.Severity) != severityRank(b.Severity) {
 			return severityRank(a.Severity) < severityRank(b.Severity)
 		}
-		if a.Analyzer != b.Analyzer {
-			return a.Analyzer < b.Analyzer
+		if (a.FamilyID == "") != (b.FamilyID == "") {
+			return a.FamilyID == ""
+		}
+		if queryTime[a.FamilyID] != queryTime[b.FamilyID] {
+			return queryTime[a.FamilyID] > queryTime[b.FamilyID]
 		}
 		if a.FamilyID != b.FamilyID {
 			return a.FamilyID < b.FamilyID
 		}
+		if a.Analyzer != b.Analyzer {
+			return a.Analyzer < b.Analyzer
+		}
 		return a.ID < b.ID
+	})
+}
+
+// sortReportFamilies orders report families by execution count, busiest first,
+// then by family ID, so JSON diffs stay stable.
+func sortReportFamilies(families []ReportFamily) {
+	sort.Slice(families, func(i, j int) bool {
+		if families[i].ExecutionCount != families[j].ExecutionCount {
+			return families[i].ExecutionCount > families[j].ExecutionCount
+		}
+		return families[i].FamilyID < families[j].FamilyID
 	})
 }
 
@@ -200,7 +225,7 @@ func SortFindings(findings []Finding) {
 // warnings travel inside input.Coverage.
 func BuildReport(ctx context.Context, reg *Registry, input AnalysisInput, generatedAt time.Time, warnings []string) AnalysisReport {
 	findings, runs := reg.Run(ctx, input)
-	SortFindings(findings)
+	SortFindings(findings, input.Families)
 	if findings == nil {
 		findings = []Finding{}
 	}
@@ -211,6 +236,7 @@ func BuildReport(ctx context.Context, reg *Registry, input AnalysisInput, genera
 		Config:        input.Config,
 		Coverage:      input.Coverage,
 		Findings:      findings,
+		Families:      buildReportFamilies(input, findings),
 		AnalyzerRuns:  runs,
 		Warnings:      warnings,
 	}

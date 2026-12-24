@@ -35,18 +35,21 @@ func healthyCycleSpans(now time.Time) []model.OpenTelemetrySpan {
 	return []model.OpenTelemetrySpan{
 		{
 			SpanID:       1,
+			StartTimeUs:  uint64(now.Add(-31 * time.Second).UnixMicro()),
 			FinishTimeUs: uint64(now.Add(-30 * time.Second).UnixMicro()),
 			FinishDate:   now.Add(-30 * time.Second),
 			Attributes:   map[string]string{"clickhouse.query_id": "q-1"},
 		},
 		{
 			SpanID:       2,
+			StartTimeUs:  uint64(now.Add(-16 * time.Second).UnixMicro()),
 			FinishTimeUs: uint64(now.Add(-15 * time.Second).UnixMicro()), // newest of the three
 			FinishDate:   now.Add(-15 * time.Second),
 			Attributes:   map[string]string{"clickhouse.query_id": "q-2"},
 		},
 		{
 			SpanID:       3,
+			StartTimeUs:  uint64(now.Add(-46 * time.Second).UnixMicro()),
 			FinishTimeUs: uint64(now.Add(-45 * time.Second).UnixMicro()),
 			FinishDate:   now.Add(-45 * time.Second),
 			Attributes:   map[string]string{"clickhouse.query_id": "q-3"},
@@ -79,17 +82,17 @@ func TestProcessor_HealthyCycleEmitsExpectedMetrics(t *testing.T) {
 	}
 
 	body := scrapeMetrics(t, m)
-	assertContains(t, body, "click_dog_span_log_rows_last_cycle 3\n")
-	assertContains(t, body, "click_dog_spans_with_query_id_ratio 1.0000\n")
+	assertContains(t, body, "click_dog_span_log_rows_last_cycle{role=\"active\"} 3\n")
+	assertContains(t, body, "click_dog_spans_with_query_id_ratio{role=\"active\"} 1.0000\n")
 	assertContains(t, body, "click_dog_query_log_enrichment_attempts_total 1\n")
 	assertContains(t, body, "click_dog_query_log_enrichment_successes_total 1\n")
 	assertContains(t, body, "click_dog_query_log_enrichment_failures_total 0\n")
-	assertContains(t, body, "click_dog_query_log_enrichment_match_ratio 1.0000\n")
+	assertContains(t, body, "click_dog_query_log_enrichment_match_ratio{role=\"active\"} 1.0000\n")
 
 	// last_poll_timestamp must be non-zero (proves it advanced) and not
 	// the zero default. Render uses a fresh Now() so we just confirm the
 	// stored value advanced past 0.
-	if strings.Contains(body, "click_dog_span_log_last_poll_timestamp_seconds 0\n") {
+	if strings.Contains(body, "click_dog_span_log_last_poll_timestamp_seconds{role=\"active\"} 0\n") {
 		t.Errorf("last_poll_timestamp must advance past 0 after a successful poll, body:\n%s", body)
 	}
 
@@ -98,10 +101,10 @@ func TestProcessor_HealthyCycleEmitsExpectedMetrics(t *testing.T) {
 	// scrape itself.
 	found := false
 	for _, want := range []string{
-		"click_dog_span_log_newest_row_age_seconds 14\n",
-		"click_dog_span_log_newest_row_age_seconds 15\n",
-		"click_dog_span_log_newest_row_age_seconds 16\n",
-		"click_dog_span_log_newest_row_age_seconds 17\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 14\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 15\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 16\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 17\n",
 	} {
 		if strings.Contains(body, want) {
 			found = true
@@ -150,11 +153,11 @@ func TestProcessor_EmptyCycleKeepsStalenessGrowing(t *testing.T) {
 	}
 
 	body := scrapeMetrics(t, m)
-	assertContains(t, body, "click_dog_span_log_rows_last_cycle 0\n")
+	assertContains(t, body, "click_dog_span_log_rows_last_cycle{role=\"active\"} 0\n")
 
 	// last_poll_timestamp must still be advancing — the empty cycle
 	// counts as a successful poll.
-	if strings.Contains(body, "click_dog_span_log_last_poll_timestamp_seconds 0\n") {
+	if strings.Contains(body, "click_dog_span_log_last_poll_timestamp_seconds{role=\"active\"} 0\n") {
 		t.Errorf("last_poll_timestamp must advance on empty cycle, body:\n%s", body)
 	}
 
@@ -162,11 +165,11 @@ func TestProcessor_EmptyCycleKeepsStalenessGrowing(t *testing.T) {
 	// from cycle 1). Allow a few-second tolerance.
 	found := false
 	for _, want := range []string{
-		"click_dog_span_log_newest_row_age_seconds 119\n",
-		"click_dog_span_log_newest_row_age_seconds 120\n",
-		"click_dog_span_log_newest_row_age_seconds 121\n",
-		"click_dog_span_log_newest_row_age_seconds 122\n",
-		"click_dog_span_log_newest_row_age_seconds 123\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 119\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 120\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 121\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 122\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 123\n",
 	} {
 		if strings.Contains(body, want) {
 			found = true
@@ -181,7 +184,7 @@ func TestProcessor_EmptyCycleKeepsStalenessGrowing(t *testing.T) {
 	// query_id), cycle 2 had total=0 so the guard kept the previous
 	// value. The gauge should still read 1.0 — empty cycles must NOT
 	// zero it.
-	assertContains(t, body, "click_dog_spans_with_query_id_ratio 1.0000\n")
+	assertContains(t, body, "click_dog_spans_with_query_id_ratio{role=\"active\"} 1.0000\n")
 
 	// Cycle 1 enriched its query_id. Cycle 2 had no rows, so it made no new
 	// enrichment attempt and left the counters unchanged.
@@ -221,17 +224,19 @@ func TestProcessor_EnrichmentFailureCycleTrackedSeparately(t *testing.T) {
 
 	body := scrapeMetrics(t, m)
 	// Span-log fetch was healthy — these gauges all advance.
-	assertContains(t, body, "click_dog_span_log_rows_last_cycle 3\n")
-	assertContains(t, body, "click_dog_spans_with_query_id_ratio 1.0000\n")
+	assertContains(t, body, "click_dog_span_log_rows_last_cycle{role=\"active\"} 3\n")
+	assertContains(t, body, "click_dog_spans_with_query_id_ratio{role=\"active\"} 1.0000\n")
 
 	// Enrichment failed — attempts ticks, failures ticks, successes
 	// stays flat, and match_ratio is NOT updated (a failed call tells
-	// us nothing about how well a future join would match, so the
-	// previous value sticks; here that's the 0 default).
+	// us nothing about how well a future join would match). No lookup has
+	// succeeded yet, so it has no value at all.
 	assertContains(t, body, "click_dog_query_log_enrichment_attempts_total 1\n")
 	assertContains(t, body, "click_dog_query_log_enrichment_successes_total 0\n")
 	assertContains(t, body, "click_dog_query_log_enrichment_failures_total 1\n")
-	assertContains(t, body, "click_dog_query_log_enrichment_match_ratio 0.0000\n")
+	if strings.Contains(body, "\nclick_dog_query_log_enrichment_match_ratio{") {
+		t.Errorf("match_ratio has a value before any lookup succeeded, body:\n%s", body)
+	}
 }
 
 // TestProcessor_NewestRowAgeDerivedFromFinishTimeUs is a regression
@@ -264,11 +269,11 @@ func TestProcessor_NewestRowAgeDerivedFromFinishTimeUs(t *testing.T) {
 	// Age must be ~10 s. Allow [9, 13] s for scrape jitter / CI load.
 	found := false
 	for _, want := range []string{
-		"click_dog_span_log_newest_row_age_seconds 9\n",
-		"click_dog_span_log_newest_row_age_seconds 10\n",
-		"click_dog_span_log_newest_row_age_seconds 11\n",
-		"click_dog_span_log_newest_row_age_seconds 12\n",
-		"click_dog_span_log_newest_row_age_seconds 13\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 9\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 10\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 11\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 12\n",
+		"click_dog_span_log_newest_row_age_seconds{role=\"active\"} 13\n",
 	} {
 		if strings.Contains(body, want) {
 			found = true

@@ -5,11 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/google/uuid"
 
@@ -36,14 +38,18 @@ func spanCursorTestRow(traceID uuid.UUID, spanID, finish uint64) []any {
 type liveSpanRow struct {
 	trace     uuid.UUID
 	span      uint64
+	start     uint64
 	finish    uint64
 	visibleAt uint64
+	// statement is the size of the row's db.statement, for the fetch budget.
+	statement int
 }
 
 // liveSpanLog answers Live Span Selection's trace and span page queries from
 // memory the way ClickHouse would: trace selection is bounded by the lookback
-// window, span pages are not, and keyset predicates and ordering follow the
-// SQL the reader actually sends. All times are microseconds.
+// window and the trace duration filters, span pages by the finish floor the
+// reader sends, and keyset predicates and ordering follow the SQL the reader
+// actually sends. All times are microseconds.
 type liveSpanLog struct {
 	*fakeConn
 	t        *testing.T
@@ -51,20 +57,58 @@ type liveSpanLog struct {
 	rows     []liveSpanRow
 	failNext int // fail the query this many calls from now (1 = next)
 	queries  int
+	// serverTimeReads counts reads of the server's clock.
+	serverTimeReads int
+	// spanFloors records the finish floor of every span page read,
+	// spanLimits its row limit, and spanBlocks the rows it reads at a time,
+	// zero for a read with no block size.
+	spanFloors []uint64
+	spanLimits []int
+	spanBlocks []int
+	// refuseBlocksOver makes the log refuse for memory a span page read more
+	// rows at a time, or with no block size, as ClickHouse does when a
+	// granule's spans are too wide to hold at once. Zero refuses none.
+	refuseBlocksOver int
+	// refuseAll refuses every span page, down to one row at a time.
+	refuseAll bool
+	// noConditionCache makes the log a server from before the query
+	// condition cache, which does not know the setting; settingRefusals
+	// counts the reads it refused for naming it.
+	noConditionCache bool
+	settingRefusals  int
+}
+
+// spanBlockRows is the block size a span page query reads with, or zero.
+func spanBlockRows(query string) int {
+	_, settings, _ := strings.Cut(query, "LIMIT ?")
+	var rows int
+	if i := strings.Index(settings, ") SETTINGS max_threads = 1, max_block_size = "); i >= 0 {
+		_, _ = fmt.Sscanf(settings[i:], ") SETTINGS max_threads = 1, max_block_size = %d,", &rows)
+	}
+	return rows
 }
 
 func newLiveSpanLog(t *testing.T) (*liveSpanLog, *ClickHouseReader) {
 	l := &liveSpanLog{fakeConn: &fakeConn{}, t: t}
 	return l, &ClickHouseReader{
-		conn:          l,
-		queryTimeout:  time.Second,
-		traceIDSelect: strings.ReplaceAll(traceIDSelectSQL, tblSpanLog, "system.opentelemetry_span_log"),
-		spanSelect:    strings.ReplaceAll(spanSelectSQL, tblSpanLog, "system.opentelemetry_span_log"),
+		conn:           l,
+		queryTimeout:   time.Second,
+		traceIDSelect:  strings.ReplaceAll(traceIDSelectSQL, tblSpanLog, "system.opentelemetry_span_log"),
+		spanSelect:     strings.ReplaceAll(spanSelectSQL, tblSpanLog, "system.opentelemetry_span_log"),
+		spanPageSelect: buildSpanPageSQL("system.opentelemetry_span_log", false),
+		// This host's clock agrees with the log's.
+		now: func() time.Time { return time.UnixMicro(int64(l.nowUs)) },
 	}
 }
 
+// add writes a span that lasted one millisecond, so it qualifies its trace at
+// the minimum trace duration the walk tests use.
 func (l *liveSpanLog) add(trace uuid.UUID, span, finish, visibleAt uint64) {
-	l.rows = append(l.rows, liveSpanRow{trace: trace, span: span, finish: finish, visibleAt: visibleAt})
+	l.addSpan(trace, span, finish-min(finish, 1000), finish, visibleAt)
+}
+
+func (l *liveSpanLog) addSpan(trace uuid.UUID, span, start, finish, visibleAt uint64) {
+	l.rows = append(l.rows, liveSpanRow{trace: trace, span: span, start: start, finish: finish, visibleAt: visibleAt})
 }
 
 func (l *liveSpanLog) Query(_ context.Context, query string, args ...any) (driver.Rows, error) {
@@ -79,10 +123,30 @@ func (l *liveSpanLog) Query(_ context.Context, query string, args ...any) (drive
 	case strings.Contains(query, "SELECT trace_id, max(finish_time)"):
 		return l.tracePage(query, args), nil
 	case strings.Contains(query, "WHERE trace_id IN ?"):
+		blocks := spanBlockRows(query)
+		if l.noConditionCache && strings.Contains(query, "use_query_condition_cache") {
+			l.spanBlocks = append(l.spanBlocks, blocks)
+			l.settingRefusals++
+			return nil, &clickhouse.Exception{Code: clickhouseUnknownSetting, Name: "UNKNOWN_SETTING", Message: "Unknown setting 'use_query_condition_cache'"}
+		}
+		if l.refuseAll || (l.refuseBlocksOver > 0 && (blocks == 0 || blocks > l.refuseBlocksOver)) {
+			l.spanLimits = append(l.spanLimits, args[len(args)-1].(int))
+			l.spanBlocks = append(l.spanBlocks, blocks)
+			return nil, &clickhouse.Exception{Code: clickhouseMemoryLimitExceeded, Name: "MEMORY_LIMIT_EXCEEDED", Message: "Query memory limit exceeded"}
+		}
 		return l.spanPage(query, args), nil
 	}
 	l.t.Fatalf("unexpected SQL:\n%s", query)
 	return nil, nil
+}
+
+// QueryRow answers the server-clock read with the log's current time.
+func (l *liveSpanLog) QueryRow(_ context.Context, query string, _ ...any) driver.Row {
+	l.serverTimeReads++
+	if query != serverTimeQuery {
+		l.t.Fatalf("unexpected QueryRow SQL:\n%s", query)
+	}
+	return fakeRow{vals: []any{int64(l.nowUs)}}
 }
 
 // bindIndex returns the position of clause's first bind argument.
@@ -104,19 +168,6 @@ func compareTraceKeys(a, b traceKey) int {
 	return bytes.Compare(a.id[:], b.id[:])
 }
 
-func compareSpanKeys(a, b spanKey) int {
-	if c := compareTraceKeys(traceKey{a.finish, a.trace}, traceKey{b.finish, b.trace}); c != 0 {
-		return c
-	}
-	switch {
-	case a.span < b.span:
-		return -1
-	case a.span > b.span:
-		return 1
-	}
-	return 0
-}
-
 func (l *liveSpanLog) tracePage(query string, args []any) driver.Rows {
 	var floor uint64
 	if window := uint64(args[1].(int)) * uint64(time.Second/time.Microsecond); l.nowUs > window {
@@ -125,15 +176,37 @@ func (l *liveSpanLog) tracePage(query string, args []any) driver.Rows {
 	if i, ok := bindIndex(query, "AND finish_time_us >= ?"); ok {
 		floor = max(floor, args[i].(uint64))
 	}
+	minDurationUs := uint64(args[2].(int)) * 1000
+	maxDurationUs := uint64(0)
+	if i, ok := bindIndex(query, "(finish_time_us - start_time_us) <= ? * 1000"); ok {
+		maxDurationUs = uint64(args[i].(int)) * 1000
+	}
 	newest := map[uuid.UUID]uint64{}
+	earliest := map[uuid.UUID]uint64{}
 	for _, r := range l.rows {
-		if r.visibleAt <= l.nowUs && r.finish >= floor && r.finish > newest[r.trace] {
+		duration := r.finish - r.start
+		if r.visibleAt > l.nowUs || r.finish < floor || duration < minDurationUs || (maxDurationUs > 0 && duration > maxDurationUs) {
+			continue
+		}
+		if r.finish > newest[r.trace] {
 			newest[r.trace] = r.finish
+		}
+		if e, ok := earliest[r.trace]; !ok || r.start < e {
+			earliest[r.trace] = r.start
+		}
+	}
+	settledBy := ^uint64(0)
+	if i, ok := bindIndex(query, "max_finish_time <= toUnixTimestamp64Micro(now64(6)) - ?"); ok {
+		settledBy = 0
+		if settle := uint64(args[i].(int64)); l.nowUs > settle {
+			settledBy = l.nowUs - settle
 		}
 	}
 	var keys []traceKey
 	for id, finish := range newest {
-		keys = append(keys, traceKey{finish: finish, id: id})
+		if finish <= settledBy {
+			keys = append(keys, traceKey{finish: finish, id: id})
+		}
 	}
 	for _, b := range []struct {
 		clause string
@@ -163,34 +236,48 @@ func (l *liveSpanLog) tracePage(query string, args []any) driver.Rows {
 	}
 	out := make([][]any, 0, len(keys))
 	for _, k := range keys {
-		out = append(out, []any{k.id, k.finish})
+		out = append(out, []any{k.id, k.finish, earliest[k.id]})
 	}
 	return newFakeRows(out...)
 }
 
 func (l *liveSpanLog) spanPage(query string, args []any) driver.Rows {
 	inPage := map[uuid.UUID]bool{}
-	for _, id := range args[0].([]uuid.UUID) {
+	i, ok := bindIndex(query, "WHERE trace_id IN ?")
+	if !ok {
+		l.t.Fatalf("span page has no trace list:\n%s", query)
+	}
+	for _, id := range args[i].([]uuid.UUID) {
 		inPage[id] = true
 	}
+	// The outer read and the key subquery carry the same floor.
+	if strings.Count(query, "AND finish_time_us >= ?") != 2 {
+		l.t.Fatalf("span page does not floor both of its reads:\n%s", query)
+	}
+	i, _ = bindIndex(query, "AND finish_time_us >= ?")
+	floor := args[i].(uint64)
+	l.spanFloors = append(l.spanFloors, floor)
 	var keys []spanKey
+	statements := map[spanKey]int{}
 	for _, r := range l.rows {
-		if r.visibleAt <= l.nowUs && inPage[r.trace] {
-			keys = append(keys, spanKey{finish: r.finish, trace: r.trace, span: r.span})
+		if r.visibleAt <= l.nowUs && inPage[r.trace] && r.finish >= floor {
+			key := spanKey{finish: r.finish, trace: r.trace, span: r.span}
+			keys = append(keys, key)
+			statements[key] = r.statement
 		}
 	}
 	for _, b := range []struct {
 		clause string
 		keep   func(int) bool
 	}{
-		{"(finish_time_us, trace_id, span_id) > (?, ?, ?)", func(c int) bool { return c > 0 }},
-		{"(finish_time_us, trace_id, span_id) < (?, ?, ?)", func(c int) bool { return c < 0 }},
+		{"(finish_time_us, toString(trace_id), span_id) > (?, ?, ?)", func(c int) bool { return c > 0 }},
+		{"(finish_time_us, toString(trace_id), span_id) < (?, ?, ?)", func(c int) bool { return c < 0 }},
 	} {
 		i, ok := bindIndex(query, b.clause)
 		if !ok {
 			continue
 		}
-		bound := spanKey{finish: args[i].(uint64), trace: args[i+1].(uuid.UUID), span: args[i+2].(uint64)}
+		bound := spanKey{finish: args[i].(uint64), trace: uuid.MustParse(args[i+1].(string)), span: args[i+2].(uint64)}
 		kept := keys[:0]
 		for _, k := range keys {
 			if b.keep(compareSpanKeys(k, bound)) {
@@ -201,12 +288,29 @@ func (l *liveSpanLog) spanPage(query string, args []any) driver.Rows {
 	}
 	desc := strings.Contains(query, "ORDER BY finish_time_us DESC")
 	sort.Slice(keys, func(i, j int) bool { return (compareSpanKeys(keys[i], keys[j]) < 0) != desc })
-	if limit := args[len(args)-1].(int); len(keys) > limit {
+	limit := args[len(args)-1].(int)
+	l.spanLimits = append(l.spanLimits, limit)
+	l.spanBlocks = append(l.spanBlocks, spanBlockRows(query))
+	if len(keys) > limit {
+		// The key subquery's limit counts rows, and the outer read returns
+		// every row with one of its keys: rows sharing the last key all come
+		// back, past the limit.
+		last := keys[limit-1]
+		for limit < len(keys) && compareSpanKeys(keys[limit], last) == 0 {
+			limit++
+		}
 		keys = keys[:limit]
 	}
+	// The outer read has no ORDER BY: hand the rows back out of order, so a
+	// reader that does not sort them fails.
 	out := make([][]any, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, spanCursorTestRow(k.trace, k.span, k.finish))
+	for i := len(keys) - 1; i >= 0; i-- {
+		k := keys[i]
+		row := spanCursorTestRow(k.trace, k.span, k.finish)
+		if n := statements[k]; n > 0 {
+			row[len(row)-1] = map[string]string{"db.statement": strings.Repeat("s", n)}
+		}
+		out = append(out, row)
 	}
 	return newFakeRows(out...)
 }
@@ -334,7 +438,7 @@ func TestFetchLiveSpans_UncommittedPageIsReadAgain(t *testing.T) {
 	for i := uint64(1); i <= 5; i++ {
 		log.add(testTraceID(i), 1, seconds(float64(i)), 0)
 	}
-	log.nowUs = seconds(10)
+	log.nowUs = seconds(25) // past the settle for every row
 	fetch := func() []spanIdentity {
 		spans, err := reader.FetchLiveSpans(context.Background(), 1, time.Minute, 2, FetchOpts{})
 		if err != nil {
@@ -365,7 +469,7 @@ func TestFetchLiveSpans_FailedQueryKeepsTheCommittedPosition(t *testing.T) {
 	for i := uint64(1); i <= 3; i++ {
 		log.add(testTraceID(i), 1, seconds(float64(i)), 0)
 	}
-	log.nowUs = seconds(10)
+	log.nowUs = seconds(25) // past the settle for every row
 
 	log.failNext = 2 // the trace page succeeds, its span page fails
 	if _, err := reader.FetchLiveSpans(context.Background(), 1, time.Minute, 10, FetchOpts{}); err == nil {
@@ -445,24 +549,65 @@ func TestFetchLiveSpans_RetryReachesBackThreeLookbacksAndNoFurther(t *testing.T)
 		return identities(spans)
 	}
 
-	if got := fetch(5); !equalIdentities(got, []spanIdentity{{committed, 1}}) {
+	if got := fetch(20); !equalIdentities(got, []spanIdentity{{committed, 1}}) {
 		t.Fatalf("first fetch = %v, want the committed trace", got)
 	}
 	reader.CommitLiveSpans()
 
 	// Never committed from here on: every export of the pending trace fails.
 	want := []spanIdentity{{pending, 1}}
-	if got := fetch(15); !equalIdentities(got, want) {
-		t.Fatalf("fetch at 15s = %v, want %v", got, want)
+	if got := fetch(30); !equalIdentities(got, want) {
+		t.Fatalf("fetch at 30s = %v, want %v", got, want)
 	}
-	if got := fetch(70); !equalIdentities(got, want) {
-		t.Fatalf("fetch at 70s (trace 60s old, behind the 40s floor) = %v, want it retried", got)
+	if got := fetch(85); !equalIdentities(got, want) {
+		t.Fatalf("fetch at 85s (trace 75s old, behind the 40s floor plus the settle) = %v, want it retried", got)
 	}
-	if got := fetch(120); !equalIdentities(got, want) {
-		t.Fatalf("fetch at 120s (trace 110s old, within three lookbacks) = %v, want it retried", got)
+	if got := fetch(140); !equalIdentities(got, want) {
+		t.Fatalf("fetch at 140s (trace 130s old, within three lookbacks plus the settle) = %v, want it retried", got)
 	}
-	if got := fetch(135); len(got) != 0 {
-		t.Fatalf("fetch at 135s (trace 125s old, past three lookbacks) = %v, want it dropped", got)
+	if got := fetch(150); len(got) != 0 {
+		t.Fatalf("fetch at 150s (trace 140s old, past three lookbacks plus the settle) = %v, want it dropped", got)
+	}
+}
+
+// TestFetchLiveSpans_LongTraceIsReadFromItsStart pins the span-page floor for
+// a trace that started long before the walk's window. A ten-minute query's
+// children are too short to qualify and all finished before the window the
+// query span is selected in; they are still read, across several capped
+// fetches, because every span page of the trace reads from one margin before
+// the query span started. A span of the same trace that finished more than the
+// margin before that, under no qualifying span, is outside the read.
+func TestFetchLiveSpans_LongTraceIsReadFromItsStart(t *testing.T) {
+	log, reader := newLiveSpanLog(t)
+	long := testTraceID(1)
+	rootStart, rootFinish := seconds(100), seconds(700)
+	log.addSpan(long, 1, rootStart, rootFinish, rootFinish)
+	for i := uint64(1); i <= 59; i++ {
+		finish := rootStart + seconds(float64(10*i))
+		log.addSpan(long, 1+i, finish-100, finish, finish)
+	}
+	// Spans of an earlier query in the same trace, as when an application
+	// propagates one trace context into several ClickHouse queries.
+	insideMargin := rootStart - seconds(59)
+	outsideMargin := rootStart - seconds(61)
+	log.addSpan(long, 100, insideMargin-100, insideMargin, insideMargin)
+	log.addSpan(long, 101, outsideMargin-100, outsideMargin, outsideMargin)
+
+	delivered := runLiveCycles(t, log, reader, 30*time.Second, 40*time.Second, 20, 30, nil)
+
+	for _, r := range log.rows {
+		got, want := delivered[spanIdentity{trace: r.trace, span: r.span}], r.span != 101
+		if got != want {
+			t.Errorf("span %d (finish %.0fs) delivered = %t, want %t", r.span, float64(r.finish)/1e6, got, want)
+		}
+	}
+	if len(log.spanFloors) < 4 {
+		t.Fatalf("span pages = %d, want the 61-span trace drained over at least four capped fetches", len(log.spanFloors))
+	}
+	for i, floor := range log.spanFloors {
+		if want := rootStart - uint64(traceStartMargin.Microseconds()); floor != want {
+			t.Errorf("span page %d floor = %dµs, want %dµs (one margin before the query span started)", i, floor, want)
+		}
 	}
 }
 
@@ -472,14 +617,14 @@ func TestFetchLiveSpans_RetryReachesBackThreeLookbacksAndNoFurther(t *testing.T)
 func TestFetchLiveSpans_FreshWalkStartsAtTheLookbackFloor(t *testing.T) {
 	log, reader := newLiveSpanLog(t)
 	log.add(testTraceID(1), 1, seconds(10), 0)
-	log.nowUs = seconds(60)
+	log.nowUs = seconds(70)
 
 	spans, err := reader.FetchLiveSpans(context.Background(), 1, 40*time.Second, 10, FetchOpts{})
 	if err != nil {
 		t.Fatalf("FetchLiveSpans: %v", err)
 	}
 	if len(spans) != 0 {
-		t.Fatalf("fresh walk returned %v, a trace 50s old behind the 40s floor", identities(spans))
+		t.Fatalf("fresh walk returned %v, a trace 60s old behind the 40s floor plus the 15s settle", identities(spans))
 	}
 }
 
@@ -508,7 +653,7 @@ func TestFetchLiveSpans_DrainsATraceLargerThanTheCap(t *testing.T) {
 	for span := uint64(1); span <= 5; span++ {
 		log.add(big, span, seconds(5)+span, 0)
 	}
-	log.nowUs = seconds(10)
+	log.nowUs = seconds(25) // past the settle for every row
 
 	var got []spanIdentity
 	for i := 0; i < 3; i++ {
@@ -536,7 +681,7 @@ func TestFetchLiveSpans_RescanFindsASpanThatFlushedBehindTheWatermark(t *testing
 	log.add(late, 1, seconds(2), seconds(2))
 	// Another node's span of the first trace flushes after the walk has
 	// passed that trace.
-	log.add(early, 2, seconds(0.5), seconds(15))
+	log.add(early, 2, seconds(0.5), seconds(30))
 
 	fetch := func(now float64) []spanIdentity {
 		log.nowUs = seconds(now)
@@ -548,11 +693,11 @@ func TestFetchLiveSpans_RescanFindsASpanThatFlushedBehindTheWatermark(t *testing
 		return identities(spans)
 	}
 
-	if got := fetch(10); len(got) != 2 {
+	if got := fetch(25); len(got) != 2 {
 		t.Fatalf("first fetch = %v, want both visible traces", got)
 	}
 	found := false
-	for _, id := range fetch(20) {
+	for _, id := range fetch(35) {
 		if id == (spanIdentity{early, 2}) {
 			found = true
 		}
@@ -568,8 +713,9 @@ func TestFetchLiveSpans_RescanFindsASpanThatFlushedBehindTheWatermark(t *testing
 func TestFetchLiveSpans_WalksOldestFirstFromTheWatermark(t *testing.T) {
 	log, reader := newLiveSpanLog(t)
 	log.add(testTraceID(1), 1, seconds(1), 0)
-	log.nowUs = seconds(10)
-	conn := &captureConn{fakeConn: &fakeConn{}}
+	log.nowUs = seconds(25) // past the settle for every row
+	// The resumed fetch reads the server's clock to check its reach.
+	conn := &captureConn{fakeConn: &fakeConn{row: fakeRow{vals: []any{int64(log.nowUs)}}}}
 	conn.rowsFn = func(query string) (driver.Rows, error) {
 		return log.Query(context.Background(), query, conn.queries[len(conn.queries)-1]...)
 	}
@@ -585,10 +731,10 @@ func TestFetchLiveSpans_WalksOldestFirstFromTheWatermark(t *testing.T) {
 
 	wants := []string{
 		"ORDER BY max_finish_time ASC, trace_id ASC",
-		"ORDER BY finish_time_us ASC, trace_id ASC, span_id ASC",
-		"HAVING (max_finish_time, trace_id) > (?, ?) ORDER BY max_finish_time ASC",
-		"HAVING (max_finish_time, trace_id) <= (?, ?) ORDER BY max_finish_time DESC",
-		"ORDER BY finish_time_us DESC, trace_id DESC, span_id DESC",
+		"ORDER BY finish_time_us ASC, toString(trace_id) ASC, span_id ASC LIMIT ?) SETTINGS max_threads = 1",
+		"AND (max_finish_time, trace_id) > (?, ?) ORDER BY max_finish_time ASC",
+		"AND (max_finish_time, trace_id) <= (?, ?) ORDER BY max_finish_time DESC",
+		"ORDER BY finish_time_us DESC, toString(trace_id) DESC, span_id DESC LIMIT ?) SETTINGS max_threads = 1",
 	}
 	for i, want := range wants {
 		if i >= len(conn.sqls) || !strings.Contains(conn.sqls[i], want) {
@@ -598,14 +744,20 @@ func TestFetchLiveSpans_WalksOldestFirstFromTheWatermark(t *testing.T) {
 
 	// A fresh walk reads the plain window; once a position is committed the
 	// forward walk widens it to the retry reach and floors it at the position.
-	if strings.Contains(conn.sqls[0], "AND finish_time_us >= ?") || conn.queries[0][1] != int(time.Minute.Seconds()) {
-		t.Errorf("fresh trace page = %v, want the plain 60s window without a position floor", conn.queries[0])
+	settle := int(LiveSettle.Seconds())
+	if strings.Contains(conn.sqls[0], "AND finish_time_us >= ?") || conn.queries[0][1] != int(time.Minute.Seconds())+settle {
+		t.Errorf("fresh trace page = %v, want the 60s window shifted back by the settle, without a position floor", conn.queries[0])
 	}
-	if !strings.Contains(conn.sqls[2], "AND finish_time_us >= ?") || conn.queries[2][1] != liveRetryReach*int(time.Minute.Seconds()) || conn.queries[2][3] != seconds(1) {
+	if !strings.Contains(conn.sqls[2], "AND finish_time_us >= ?") || conn.queries[2][1] != liveRetryReach*int(time.Minute.Seconds())+settle || conn.queries[2][3] != seconds(1) {
 		t.Errorf("resumed trace page args = %v, want a %d-lookback window floored at the committed position", conn.queries[2], liveRetryReach)
 	}
-	if strings.Contains(conn.sqls[3], "AND finish_time_us >= ?") || conn.queries[3][1] != int(time.Minute.Seconds()) {
-		t.Errorf("rescan trace page = %v, want the plain 60s window", conn.queries[3])
+	if strings.Contains(conn.sqls[3], "AND finish_time_us >= ?") || conn.queries[3][1] != int(time.Minute.Seconds())+settle {
+		t.Errorf("rescan trace page = %v, want the 60s window shifted back by the settle", conn.queries[3])
+	}
+	for _, i := range []int{0, 2, 3} {
+		if !strings.Contains(conn.sqls[i], "HAVING max_finish_time <= toUnixTimestamp64Micro(now64(6)) - ?") {
+			t.Errorf("trace page %d does not wait out the settle:\n%s", i, conn.sqls[i])
+		}
 	}
 }
 
@@ -617,7 +769,7 @@ func TestFetchLiveSpans_FilterChangeRestartsTheWalk(t *testing.T) {
 	for i := uint64(1); i <= 3; i++ {
 		log.add(testTraceID(i), 1, seconds(float64(i)), 0)
 	}
-	log.nowUs = seconds(10)
+	log.nowUs = seconds(25) // past the settle for every row
 
 	if _, err := reader.FetchLiveSpans(context.Background(), 1, time.Minute, 3, FetchOpts{}); err != nil {
 		t.Fatalf("FetchLiveSpans: %v", err)
@@ -642,4 +794,39 @@ func equalIdentities(a, b []spanIdentity) bool {
 		}
 	}
 	return true
+}
+
+// TestFetchLiveSpans_WaitsForATraceToSettle pins the settle: a trace is read
+// only once its newest qualifying span is LiveSettle old, and a trace whose
+// query span finishes after the walk passed it is read again in full, because
+// that span moves the trace's key past the watermark.
+func TestFetchLiveSpans_WaitsForATraceToSettle(t *testing.T) {
+	log, reader := newLiveSpanLog(t)
+	trace := testTraceID(1)
+	log.add(trace, 1, seconds(10), seconds(10)) // a child, while the query runs
+	fetch := func(now float64) []spanIdentity {
+		log.nowUs = seconds(now)
+		spans, err := reader.FetchLiveSpans(context.Background(), 1, 40*time.Second, 100, FetchOpts{})
+		if err != nil {
+			t.Fatalf("FetchLiveSpans at %.0fs: %v", now, err)
+		}
+		reader.CommitLiveSpans()
+		return identities(spans)
+	}
+
+	if got := fetch(20); len(got) != 0 {
+		t.Fatalf("fetch at 20s = %v, want nothing from a trace that finished 10s ago", got)
+	}
+	if got := fetch(26); !equalIdentities(got, []spanIdentity{{trace, 1}}) {
+		t.Fatalf("fetch at 26s = %v, want the settled child", got)
+	}
+
+	log.add(trace, 2, seconds(40), seconds(40)) // the query span lands
+	if got := fetch(50); len(got) != 0 {
+		t.Fatalf("fetch at 50s = %v, want nothing until the query span settles", got)
+	}
+	got := fetch(56)
+	if !equalIdentities(got, []spanIdentity{{trace, 1}, {trace, 2}}) {
+		t.Fatalf("fetch at 56s = %v, want the whole trace read again with its query span", got)
+	}
 }

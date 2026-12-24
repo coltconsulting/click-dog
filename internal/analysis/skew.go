@@ -28,9 +28,11 @@ var skewDimensions = []struct {
 	{"client_hostname", "client host"},
 }
 
-// skewAnalyzer flags families dominated by one user, client, or host. One
-// finding per family and dimension; the dimension name is the ID scope so a
-// family skewed on user and host yields two distinct stable IDs.
+// skewAnalyzer flags families dominated by one user, client, or host. A
+// dimension needs a second recorded value: when only one user runs a family,
+// there is nothing for that user to dominate. One finding per family and
+// dimension; the dimension name is the ID scope so a family skewed on user and
+// host yields two distinct stable IDs.
 type skewAnalyzer struct{}
 
 func (a *skewAnalyzer) Name() string { return "skew" }
@@ -50,7 +52,7 @@ func (a *skewAnalyzer) Analyze(_ context.Context, input AnalysisInput) ([]Findin
 
 		for _, dim := range skewDimensions {
 			hits := breakdown.Values[dim.name]
-			if len(hits) == 0 {
+			if len(hits) < 2 {
 				continue
 			}
 			top := hits[0]

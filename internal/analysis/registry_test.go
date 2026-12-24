@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/coltconsulting/click-dog/internal/model"
 )
 
 // recordingAnalyzer is a registry test double with canned output.
@@ -167,21 +170,30 @@ func TestRegistry_NormalizesCommonFields(t *testing.T) {
 	}
 }
 
-func TestSortFindings_SeverityAnalyzerFamilyID(t *testing.T) {
-	findings := []Finding{
-		{ID: "z", Severity: SeverityInfo, Analyzer: "skew", FamilyID: "qf_b"},
-		{ID: "a", Severity: SeverityCritical, Analyzer: "resource_hog", FamilyID: "qf_b"},
-		{ID: "m", Severity: SeverityWarning, Analyzer: "coverage"},
-		{ID: "b", Severity: SeverityWarning, Analyzer: "attribution_gap", FamilyID: "qf_a"},
-		{ID: "c", Severity: SeverityWarning, Analyzer: "attribution_gap", FamilyID: "qf_b"},
+// TestSortFindings_SeverityWindowThenQueryTime pins the report order. qf_z took
+// the most query time and sorts last by ID, and qf_many has the most executions.
+func TestSortFindings_SeverityWindowThenQueryTime(t *testing.T) {
+	families := []model.QueryFamilyRollup{
+		family("qf_a", 1, 3, model.QueryFamilyStats{TotalDurationMs: 100}),
+		family("qf_b", 2, 3, model.QueryFamilyStats{TotalDurationMs: 100}),
+		family("qf_many", 3, 9000, model.QueryFamilyStats{TotalDurationMs: 50}),
+		family("qf_z", 4, 40, model.QueryFamilyStats{TotalDurationMs: 90_000}),
 	}
-	SortFindings(findings)
+	findings := []Finding{
+		{ID: "8", Severity: SeverityInfo, Analyzer: "skew", FamilyID: "qf_z"},
+		{ID: "7", Severity: SeverityWarning, Analyzer: "attribution_gap", FamilyID: "qf_many"},
+		{ID: "6", Severity: SeverityWarning, Analyzer: "attribution_gap", FamilyID: "qf_b"},
+		{ID: "5", Severity: SeverityWarning, Analyzer: "skew", FamilyID: "qf_a"},
+		{ID: "4", Severity: SeverityWarning, Analyzer: "attribution_gap", FamilyID: "qf_a"},
+		{ID: "3", Severity: SeverityWarning, Analyzer: "skew", FamilyID: "qf_z"},
+		{ID: "2", Severity: SeverityWarning, Analyzer: "coverage"},
+		{ID: "1", Severity: SeverityCritical, Analyzer: "resource_hog", FamilyID: "qf_a"},
+	}
+	SortFindings(findings, families)
 
-	wantIDs := []string{"a", "b", "c", "m", "z"}
-	for i, want := range wantIDs {
-		if findings[i].ID != want {
-			t.Fatalf("sorted IDs = %v, want %v", findingIDs(findings), wantIDs)
-		}
+	want := []string{"1", "2", "3", "4", "5", "6", "7", "8"}
+	if got := findingIDs(findings); !reflect.DeepEqual(got, want) {
+		t.Fatalf("sorted IDs = %v, want %v", got, want)
 	}
 }
 

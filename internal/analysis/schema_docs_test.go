@@ -27,6 +27,14 @@ func TestDocsAnalysisSchemasMatchGoContract(t *testing.T) {
 	requireRequiredFields(t, "report.config", schemaDef(t, reportSchema, "config"), requiredJSONFields(reflect.TypeOf(ReportConfig{})))
 	requireRequiredFields(t, "report.coverage", schemaDef(t, reportSchema, "coverage"), requiredJSONFields(reflect.TypeOf(CoverageSummary{})))
 	requireRequiredFields(t, "report.analyzer_run", schemaDef(t, reportSchema, "analyzer_run"), requiredJSONFields(reflect.TypeOf(AnalyzerRun{})))
+	requireReportFamilySchema(t, reportSchema)
+	for name, schema := range map[string]map[string]any{"report": reportSchema, "comparison report": comparisonReportSchema} {
+		requireObjectKeys(t, name+" schema", objectValue(t, schema, "properties"), allJSONFields(reflect.TypeOf(AnalysisReport{})))
+		ref, _ := objectValue(t, objectValue(t, objectValue(t, schema, "properties"), "families"), "items")["$ref"].(string)
+		if !strings.HasSuffix(ref, "#/$defs/report_family") {
+			t.Errorf("%s families items = %q, want the shared report_family definition", name, ref)
+		}
+	}
 
 	requireSchemaConst(t, comparisonReportSchema, "schema_version", ComparisonReportSchemaVersion)
 	v2Required := append(requiredJSONFields(reflect.TypeOf(AnalysisReport{})), "comparison")
@@ -53,6 +61,79 @@ func TestDocsAnalysisSchemasMatchGoContract(t *testing.T) {
 	requireRequiredFields(t, "notification summary", notificationSchema, requiredJSONFields(reflect.TypeOf(NotificationSummary{})))
 	requireRequiredFields(t, "notification severity counts", schemaDef(t, notificationSchema, "severity_counts"), requiredJSONFields(reflect.TypeOf(SeverityCounts{})))
 	requireRequiredFields(t, "notification condition", schemaDef(t, notificationSchema, "condition"), requiredJSONFields(reflect.TypeOf(NotificationCondition{})))
+}
+
+// requireReportFamilySchema pins every field of a report family, optional ones
+// included, and the caps the Go code applies.
+func requireReportFamilySchema(t *testing.T, schema map[string]any) {
+	t.Helper()
+	family := schemaDef(t, schema, "report_family")
+	hits := schemaDef(t, schema, "dimension_hits")
+	hit := objectValue(t, hits, "items")
+	attribution := schemaDef(t, schema, "family_attribution")
+	for _, tt := range []struct {
+		name   string
+		schema map[string]any
+		typ    reflect.Type
+	}{
+		{"report_family", family, reflect.TypeOf(ReportFamily{})},
+		{"family_attribution", attribution, reflect.TypeOf(FamilyAttributionCoverage{})},
+		{"dimension_hits item", hit, reflect.TypeOf(DimensionHit{})},
+	} {
+		requireRequiredFields(t, tt.name, tt.schema, requiredJSONFields(tt.typ))
+		properties := objectValue(t, tt.schema, "properties")
+		requireObjectKeys(t, tt.name, properties, allJSONFields(tt.typ))
+		requireRequiredKeys(t, tt.name, properties, allJSONFields(tt.typ))
+	}
+
+	var dimensions []string
+	for _, dim := range skewDimensions {
+		dimensions = append(dimensions, dim.name)
+	}
+	properties := objectValue(t, family, "properties")
+	documented := objectValue(t, objectValue(t, properties, "dimensions"), "properties")
+	requireObjectKeys(t, "report_family.dimensions", documented, dimensions)
+	requireRequiredKeys(t, "report_family.dimensions", documented, dimensions)
+
+	if got := hits["maxItems"]; got != float64(maxReportDimensionHits) {
+		t.Errorf("dimension_hits maxItems = %v, want %d", got, maxReportDimensionHits)
+	}
+	if got := objectValue(t, properties, "top_tables")["maxItems"]; got != float64(maxReportFamilyTables) {
+		t.Errorf("top_tables maxItems = %v, want %d", got, maxReportFamilyTables)
+	}
+}
+
+// requireFamilyExamples checks the families of an example report, which must
+// use redaction labels rather than values that look real.
+func requireFamilyExamples(t *testing.T, raw map[string]any) {
+	t.Helper()
+	families := arrayValue(t, raw, "families")
+	coverage := objectValue(t, raw, "coverage")
+	if got := coverage["query_family_count"]; got != float64(len(families)) {
+		t.Errorf("example lists %d families but query_family_count is %v", len(families), got)
+	}
+	hits := 0
+	for i, item := range families {
+		family, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("families[%d] is %T, want object", i, item)
+		}
+		requireObjectKeys(t, "family example", family, allJSONFields(reflect.TypeOf(ReportFamily{})))
+		requireRequiredKeys(t, "family example", family, requiredJSONFields(reflect.TypeOf(ReportFamily{})))
+		dimensions, _ := family["dimensions"].(map[string]any)
+		for name := range dimensions {
+			for _, value := range arrayValue(t, dimensions, name) {
+				hits++
+				hit, _ := value.(map[string]any)
+				if label, _ := hit["value"].(string); !strings.HasPrefix(label, name+"_") {
+					t.Errorf("families[%d] %s value %q is not a redaction label", i, name, label)
+				}
+			}
+		}
+	}
+	if hits == 0 {
+		t.Error("example shows no redacted dimension value")
+	}
 }
 
 func TestDocsAnalysisNotificationExampleMatchesGoContract(t *testing.T) {
@@ -105,6 +186,8 @@ func TestDocsAnalysisReportExampleMatchesGoContract(t *testing.T) {
 	requireRequiredKeys(t, "report example config", objectValue(t, raw, "config"), requiredJSONFields(reflect.TypeOf(ReportConfig{})))
 	requireObjectKeys(t, "report example coverage", objectValue(t, raw, "coverage"), allJSONFields(reflect.TypeOf(CoverageSummary{})))
 	requireRequiredKeys(t, "report example coverage", objectValue(t, raw, "coverage"), requiredJSONFields(reflect.TypeOf(CoverageSummary{})))
+
+	requireFamilyExamples(t, raw)
 
 	for i, item := range arrayValue(t, raw, "findings") {
 		finding, ok := item.(map[string]any)
@@ -161,6 +244,7 @@ func TestDocsAnalysisBaselineAndComparisonExamplesMatchGoContract(t *testing.T) 
 	requireRequiredKeys(t, "comparison report example", raw, append(requiredJSONFields(reflect.TypeOf(AnalysisReport{})), "comparison"))
 	requireObjectKeys(t, "comparison summary example", objectValue(t, raw, "comparison"), allJSONFields(reflect.TypeOf(ComparisonSummary{})))
 	requireRequiredKeys(t, "comparison summary example", objectValue(t, raw, "comparison"), requiredJSONFields(reflect.TypeOf(ComparisonSummary{})))
+	requireFamilyExamples(t, raw)
 
 	var report AnalysisReport
 	if err := json.Unmarshal(data, &report); err != nil {

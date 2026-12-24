@@ -177,16 +177,20 @@ type familyBuilder struct {
 	reasons []model.QueryFamilyMergeReason
 }
 
+// EffectivePreviewLength is the preview length a read uses for a requested one:
+// the default for zero or less, and at most the maximum.
+func EffectivePreviewLength(length int) int {
+	if length <= 0 {
+		return DefaultMaxPreviewLength
+	}
+	return min(length, MaxPreviewLength)
+}
+
 func normalizeOptions(opts Options) Options {
 	if opts.SimilarityThreshold <= 0 || opts.SimilarityThreshold > 1 {
 		opts.SimilarityThreshold = DefaultSimilarityThreshold
 	}
-	if opts.MaxPreviewLength <= 0 {
-		opts.MaxPreviewLength = DefaultMaxPreviewLength
-	}
-	if opts.MaxPreviewLength > MaxPreviewLength {
-		opts.MaxPreviewLength = MaxPreviewLength
-	}
+	opts.MaxPreviewLength = EffectivePreviewLength(opts.MaxPreviewLength)
 	return opts
 }
 
@@ -287,6 +291,7 @@ func coalesceExactGroups(groups []model.QueryFamilyExactGroup, maxPreviewLength 
 			FailedCount:         stats.FailedCount,
 			P95DurationMs:       stats.P95DurationMs,
 			P99DurationMs:       stats.P99DurationMs,
+			TotalDurationMs:     stats.TotalDurationMs,
 			TopExceptions:       append([]model.QueryExceptionCount(nil), stats.TopExceptions...),
 			MaxMemoryUsage:      stats.MaxMemoryUsage,
 			P95ReadRows:         stats.P95ReadRows,
@@ -309,6 +314,7 @@ func aggregateStats(groups []model.QueryFamilyExactGroup) model.QueryFamilyStats
 		stats.FailedCount += group.FailedCount
 		stats.P95DurationMs = math.Max(stats.P95DurationMs, group.P95DurationMs)
 		stats.P99DurationMs = math.Max(stats.P99DurationMs, group.P99DurationMs)
+		stats.TotalDurationMs += group.TotalDurationMs
 		if group.MaxMemoryUsage > stats.MaxMemoryUsage {
 			stats.MaxMemoryUsage = group.MaxMemoryUsage
 		}

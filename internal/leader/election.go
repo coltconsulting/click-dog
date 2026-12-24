@@ -36,6 +36,9 @@ var reconnectBackoff = []time.Duration{
 	30 * time.Second,
 }
 
+// errResigned is returned by reconnect once Resign has run.
+var errResigned = errors.New("election resigned")
+
 func keeperTLSDialer() zk.Dialer {
 	return func(network, address string, timeout time.Duration) (net.Conn, error) {
 		dialer := &net.Dialer{Timeout: timeout}
@@ -82,9 +85,13 @@ type LeaderElection struct {
 	mySeq    string // just the sequence suffix for comparison
 
 	isLeader   atomic.Bool
-	epoch      atomic.Uint64 // monotonic fencing token; incremented on each promotion
+	epoch      atomic.Uint64 // this process's promotions so far; see Epoch
 	onPromoted func()        // called when this instance becomes leader
 	onDemoted  func()        // called when this instance loses leadership
+
+	// followerChecks counts the leadership checks that found another
+	// instance leading. See FollowerChecks.
+	followerChecks atomic.Uint64
 
 	reconnectAttempts int // consecutive reconnect failures, indexes into reconnectBackoff
 
@@ -93,6 +100,10 @@ type LeaderElection struct {
 	// prevents a concurrent reconnect() from swapping le.conn mid-call.
 	// Use full Lock when writing any protected field (reconnect, Resign,
 	// createCandidate).
+	//
+	// Resign runs on another goroutine, so the Run loop must also hold mu from
+	// its check of closed through any change that Resign would have to undo:
+	// setting isLeader, replacing conn, or clearing the candidate.
 	mu     sync.RWMutex
 	closed bool
 
@@ -108,8 +119,8 @@ type LeaderElection struct {
 // onDemoted is called when this instance loses leadership.
 //
 // WARNING: Callbacks must not call Resign() or any other LeaderElection method
-// that acquires le.mu — doing so will deadlock. Callbacks are invoked while
-// the election loop is running; use them only for lightweight signalling.
+// that acquires le.mu (including Joined) — doing so will deadlock. Callbacks
+// run with le.mu held; use them only for lightweight, non-blocking signalling.
 func NewLeaderElection(cfg config.LeaderElectionConfig, onPromoted, onDemoted func()) (*LeaderElection, error) {
 	if len(cfg.Hosts) == 0 {
 		return nil, fmt.Errorf("ha.keeper.hosts must not be empty")
@@ -184,9 +195,14 @@ func (keeperClientLogger) Printf(format string, args ...interface{}) {
 	clicklog.Debug("keeper client: "+format, args...)
 }
 
-// reconnect closes the old connection and establishes a fresh one.
+// reconnect closes the old connection and establishes a fresh one. It returns
+// errResigned once Resign has run: Resign is a no-op the second time, so
+// nothing would close the new connection or delete a candidate created on it.
 // Must be called with le.mu held.
 func (le *LeaderElection) reconnect() error {
+	if le.closed {
+		return errResigned
+	}
 	if le.conn != nil {
 		le.conn.Close()
 	}
@@ -414,11 +430,9 @@ func (le *LeaderElection) rejoinWithRetry(ctx context.Context, sleepFirst, recon
 	// resignation; worse, closed stays true so a later Resign is a no-op and
 	// would never clean the rejoined node up. Bailing before touching state
 	// leaves Resign as the sole owner of shutdown cleanup.
-	if le.isClosed() {
+	if !le.dropCandidate() {
 		return false
 	}
-	le.handleDemotion()
-	le.dropCandidate()
 
 	backoff := sleepFirst
 	for {
@@ -443,6 +457,9 @@ func (le *LeaderElection) rejoinWithRetry(ctx context.Context, sleepFirst, recon
 				defer le.mu.Unlock()
 				return le.reconnect()
 			}()
+			if errors.Is(err, errResigned) {
+				return false
+			}
 			if err != nil {
 				clicklog.Warn("Keeper reconnect failed during rejoin: %v; retrying", err)
 				continue
@@ -543,16 +560,22 @@ func (le *LeaderElection) Joined() bool {
 	return le.myNode != ""
 }
 
-// dropCandidate clears this instance's local candidate identity (myNode/mySeq)
-// so Joined() reports false. Called on session expiry before the reconnect
+// dropCandidate demotes this instance and clears its local candidate identity
+// (myNode/mySeq) so Joined() reports false. Once Resign has run it changes
+// nothing and returns false. Called on session expiry before the reconnect
 // backoff so the export gate fails OPEN during the outage instead of treating
 // stale candidate state as a standby. The ephemeral znode itself is already
 // gone with the expired Keeper session, so there is nothing to delete.
-func (le *LeaderElection) dropCandidate() {
+func (le *LeaderElection) dropCandidate() bool {
 	le.mu.Lock()
+	defer le.mu.Unlock()
+	if le.closed {
+		return false
+	}
+	le.handleDemotion()
 	le.myNode = ""
 	le.mySeq = ""
-	le.mu.Unlock()
+	return true
 }
 
 // isClosed reports whether Resign() has run (graceful shutdown). The rejoin
@@ -564,12 +587,20 @@ func (le *LeaderElection) isClosed() bool {
 	return le.closed
 }
 
-// Epoch returns the current fencing token — a monotonically increasing counter
-// that increments each time this instance is promoted to leader. Downstream
-// systems can use this to reject stale-leader writes: if an operation arrives
-// with an epoch lower than the last seen, the sender is a stale leader.
+// Epoch returns how many times this process has been promoted to leader. It is
+// for logs. Each process counts from zero, so the values of two instances
+// cannot be compared, and it is not a fencing token.
 func (le *LeaderElection) Epoch() uint64 {
 	return le.epoch.Load()
+}
+
+// FollowerChecks returns how many leadership checks have found another
+// instance leading. A value that has moved since an exporting cycle means
+// another instance may have been the leader, and exported, in the meantime;
+// one that has not moved means this instance was never a follower in between,
+// even across a session expiry and re-election.
+func (le *LeaderElection) FollowerChecks() uint64 {
+	return le.followerChecks.Load()
 }
 
 // failOpen drops election state after an unexpected Run() exit so the export
@@ -710,6 +741,22 @@ func (le *LeaderElection) checkLeadership() error {
 		return fmt.Errorf("failed to list candidates: %w", err)
 	}
 
+	return le.applyCandidates(children)
+}
+
+// applyCandidates sets this instance's leadership from a candidate list read
+// from Keeper. It holds le.mu throughout so that Resign runs either before it,
+// in which case the list is stale and ignored, or after it, in which case
+// Resign demotes. Otherwise a list read before a resignation could promote the
+// instance after it, with nothing left running to demote it again.
+func (le *LeaderElection) applyCandidates(children []string) error {
+	le.mu.Lock()
+	defer le.mu.Unlock()
+
+	if le.closed {
+		return nil
+	}
+
 	if len(children) == 0 {
 		return fmt.Errorf("no candidates found (should not happen)")
 	}
@@ -720,24 +767,27 @@ func (le *LeaderElection) checkLeadership() error {
 
 	sortBySeq(children)
 
-	le.mu.Lock()
 	mySeq := le.mySeq
-	le.mu.Unlock()
 
 	// The lowest sequence number is the leader
 	wasLeader := le.isLeader.Load()
 	myNum := znodeSeq(mySeq)
 	isNowLeader := znodeSeq(children[0]) == myNum
 
-	le.isLeader.Store(isNowLeader)
-
 	if isNowLeader && !wasLeader {
+		le.isLeader.Store(true)
 		newEpoch := le.epoch.Add(1)
 		clicklog.Info("This instance is now the LEADER (%s, epoch=%d)", mySeq, newEpoch)
 		safeCallback("onPromoted", le.onPromoted)
 	} else if !isNowLeader && wasLeader {
 		clicklog.Info("This instance is no longer the leader (leader is %s, we are %s)", children[0], mySeq)
+		// handleDemotion clears isLeader itself and fires onDemoted only if
+		// it was still set, so do not clear it here first.
 		le.handleDemotion()
+	}
+
+	if !isNowLeader {
+		le.followerChecks.Add(1)
 	}
 
 	if isNowLeader {
@@ -805,9 +855,10 @@ func safeCallback(name string, fn func()) {
 	fn()
 }
 
-// handleDemotion handles the transition from leader to follower. Swap makes the
-// leader→follower flip atomic so that when the Run loop and a shutdown Resign
-// race (both observe isLeader==true), exactly one of them fires onDemoted.
+// handleDemotion handles the transition from leader to follower. It fires
+// onDemoted only when this instance was leading, so a repeated call does
+// nothing. Must be called with le.mu held: Resign runs on another goroutine
+// than the Run loop.
 func (le *LeaderElection) handleDemotion() {
 	if le.isLeader.Swap(false) {
 		safeCallback("onDemoted", le.onDemoted)

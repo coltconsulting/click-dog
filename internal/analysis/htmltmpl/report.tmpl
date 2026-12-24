@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{.Title}}</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="g-crit" viewBox="0 0 10 10"><path d="M5 .5l4.5 9h-9z" fill="currentColor"/></symbol>
+<symbol id="g-warn" viewBox="0 0 10 10"><path d="M5 .5L9.5 5 5 9.5.5 5z" fill="currentColor"/></symbol>
+<symbol id="g-info" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4.2" fill="currentColor"/></symbol>
+</defs></svg>
+<div class="page">
+<div class="topbar">
+<div class="brand"><b>click-dog</b> <span class="mono">analyze queries</span></div>
+<nav aria-label="Sections"><a href="#coverage">Coverage</a><a href="#resource-use">Resource use</a><a href="#findings">Findings</a><a href="#families">Families</a></nav>
+</div>
+<div class="report-head">
+<div><h1>{{.Heading}}</h1><p>{{.Lede}}</p></div>
+<dl class="meta">{{range .Header}}<dt>{{.Name}}</dt><dd{{if .Mono}} class="mono"{{end}}>{{.Value}}</dd>{{end}}</dl>
+</div>
+{{- if .Notices}}
+<ul class="notices">{{range .Notices}}<li>{{.}}</li>{{end}}</ul>
+{{- end}}
+
+<section id="coverage">
+<div class="section-head"><h2>Coverage</h2><p>The data the analyzers had. If something here is unavailable, fewer checks ran.</p></div>
+{{with .Coverage -}}
+<div class="coverage card">
+<div><span class="label mono">normalized_query_hash</span>{{template "state" .NormalizedOK}}<span class="note">Groups queries that differ only in their values.</span></div>
+<div><span class="label">Query families</span>{{template "state" .RollupsOK}}<span class="note">{{if .RollupsOK}}{{.RollupNote}}{{else}}Resource, attribution and skew checks need them.{{end}}</span></div>
+<div><span class="label">Query spans sampled</span><span class="value">{{.SampleValue}}</span><span class="note">{{.SampleNote}}</span></div>
+<div><span class="label">Spans with a query ID</span>
+{{- if .QueryID}}<span class="value">{{.QueryID.Value}} <small>{{.QueryIDCount}}</small></span>{{template "meter" .QueryID}}{{else}}<span class="value">n/a</span>{{end}}
+{{- if .QueryIDNote}}<span class="note">{{.QueryIDNote}}</span>{{end}}</div>
+</div>
+{{- end}}
+</section>
+
+<div class="tiles">
+{{- range .Severities}}
+<div class="tile card{{if and .Count (eq .Severity.Class "crit")}} hot{{end}}">{{template "sev" .Severity}}<span class="value">{{.Count}}</span><span class="note">{{if .By}}{{.By}}{{else}}none{{end}}</span></div>
+{{- end}}
+<div class="tile card"><span class="label">Families with a finding</span><span class="value">{{.FamiliesFlagged}} <small>of {{.FamilyCount}}</small></span></div>
+</div>
+
+<section id="resource-use">
+<div class="section-head"><h2>Resource use by family</h2><p>Each mark is one query family, placed by its value divided by the median of the other families. Marks further right use more than their peers.</p></div>
+{{with .ResourceChart -}}
+<div class="chart card">
+<h3>{{$.ResourceNote}}</h3>
+<p>The resource_hog analyzer flags a family that reaches both the flag line and the metric's minimum.</p>
+<div class="scroll">
+<svg class="strip" viewBox="0 0 {{.Width}} {{.Height}}" role="group" aria-label="{{$.ResourceNote}}, on four resource metrics. The families table lists every value.">
+{{- $c := .}}
+{{- range .Ticks}}
+<line class="{{if .Median}}median{{else}}grid{{end}}" x1="{{.X}}" x2="{{.X}}" y1="{{$c.PlotTop}}" y2="{{$c.PlotBottom}}"/><text{{if .Median}} class="medlabel"{{end}} x="{{.X}}" y="{{$c.TickY}}" text-anchor="middle">{{.Label}}</text>
+{{- end}}
+<text x="{{.AxisX}}" y="{{.AxisY}}" text-anchor="middle">ratio to peer median, log scale; anything below 0.05x is drawn on the left edge</text>
+{{- range .Rows}}
+<rect class="band" x="{{.BandX}}" y="{{.BandY}}" width="{{.BandW}}" height="{{.BandH}}"/>
+<line class="thr" x1="{{.ThrX}}" x2="{{.ThrX}}" y1="{{.LineY1}}" y2="{{.LineY2}}"/><line class="thr" x1="{{.CritX}}" x2="{{.CritX}}" y1="{{.LineY1}}" y2="{{.LineY2}}"/>
+{{- if .ThrNote}}<text x="{{.ThrNoteX}}" y="{{.NoteY}}">{{.ThrNote}}</text>{{end}}
+{{- if .CritNote}}<text x="{{.CritNoteX}}" y="{{.NoteY}}">{{.CritNote}}</text>{{end}}
+<text class="rowlabel" x="0" y="{{.LabelY}}">{{.Label}}</text><text x="0" y="{{.SubY}}">{{.Sub}}</text><text x="0" y="{{.MinY}}">{{.Min}}</text>
+<g data-tip-row="{{.Label}}">
+{{- $row := .}}
+{{- range .Marks}}
+{{if .Path}}<path class="{{.Shape}}" d="{{.Path}}" tabindex="0" role="img" aria-label="{{$row.Label}}: {{.Tip}}" data-tip="{{.Tip}}"/>{{else}}<circle class="{{.Shape}}" cx="{{.X}}" cy="{{.Y}}" r="4.5" data-tip="{{.Tip}}"/>{{end}}
+{{- end}}
+</g>
+{{- if .LabelTxt}}<text class="name" x="{{.LabelX}}" y="{{.LabelMarkY}}"{{if .LabelEnd}} text-anchor="end"{{end}}>{{.LabelTxt}}</text>{{end}}
+{{- end}}
+</svg>
+</div>
+<div class="legend">
+<span><svg viewBox="0 0 14 14"><circle class="peer" cx="7" cy="7" r="4.5"/></svg>not flagged</span>
+<span><svg viewBox="0 0 14 14"><circle class="hollow" cx="7" cy="7" r="4.5"/></svg>past the flag line but under the minimum, not flagged</span>
+<span><svg viewBox="0 0 14 14"><path class="unjudged" d="M3 3l8 8m0-8l-8 8"/></svg>too few families to judge</span>
+<span><svg viewBox="0 0 14 14"><path class="warning" d="M7 1l6 6-6 6-6-6z"/></svg>warning</span>
+<span><svg viewBox="0 0 14 14"><path class="critical" d="M7 1l6 11h-12z"/></svg>critical</span>
+</div>
+</div>
+{{- else}}
+<div class="card empty">{{$.NoFamilies}}</div>
+{{- end}}
+</section>
+
+<section id="findings">
+<div class="section-head"><h2>{{.FindingsTitle}}</h2>{{if .Findings}}<p>Most severe first, then by total query time.{{if .HasDrilldown}} A card about a query family has a command that lists recent runs of the query, slowest first. It searches back from the time it is run, so an older page needs a longer --lookback.{{end}}</p>{{end}}</div>
+<div class="findings">
+{{- range .Findings}}
+<article class="finding card{{if eq .Severity.Class "crit"}} crit{{end}}" id="{{.Anchor}}">
+<header>{{template "sev" .Severity}}<span>{{.Analyzer}}</span><span class="mono">{{if .FamilyAnchor}}<a href="#{{.FamilyAnchor}}">{{.FamilyID}}</a>{{else if .FamilyID}}{{.FamilyID}}{{else}}whole window{{end}}</span></header>
+<h3>{{.Title}}</h3>
+<div class="body">
+<p>{{.Summary}}</p>
+{{- if .Query}}
+<div class="query">{{.Query}}</div>
+{{- end}}
+{{- if .Recommendation}}
+<p class="rec"><b>Next:</b> {{range .Recommendation}}{{if .Code}}<code>{{.Text}}</code>{{else}}{{.Text}}{{end}}{{end}}</p>
+{{- end}}
+{{- if .Drilldown}}
+<div class="drill">List recent runs <code>{{.Drilldown}}</code>{{if .DrilldownNote}}<span class="fine">{{.DrilldownNote}}</span>{{end}}</div>
+{{- end}}
+</div>
+<div class="evidence">
+{{- with .Evidence}}
+<h4>{{.Title}}</h4>
+{{- range .Bullets}}
+<div><div class="pair"><span>{{.Label}}</span><b>{{.Value}}</b></div>
+<svg height="18" aria-hidden="true"><rect class="focus" x="0" y="3" width="{{.Bar}}" height="12" rx="2"/><line class="ref flag" x1="{{.Thr}}" x2="{{.Thr}}" y1="0" y2="18"/><line class="ref" x1="{{.Median}}" x2="{{.Median}}" y1="0" y2="18"/></svg>
+<div class="fine">{{.DetailMedian}}. {{.Detail}}.</div></div>
+{{- end}}
+{{- if .Bullets}}
+<div class="key"><span><i class="focus"></i>this family</span><span><svg viewBox="0 0 12 12"><line class="ref" x1="6" x2="6" y1="0" y2="12"/></svg>peer median</span><span><svg viewBox="0 0 12 12"><line class="ref flag" x1="6" x2="6" y1="0" y2="12"/></svg>flagged from here</span></div>
+{{- end}}
+{{- with .Stack}}
+<svg height="36" aria-hidden="true">{{range .Segments}}<rect class="seg {{template "fill" .Class}}" x="{{.X}}" y="3" width="{{.W}}" height="16" data-tip="{{.Tip}}"/>{{end}}<line class="ref" x1="{{.Tick}}" x2="{{.Tick}}" y1="0" y2="22"/><text x="{{.Tick}}" y="34" text-anchor="end">{{.TickText}}</text></svg>
+<div class="key">{{range .Segments}}<span><i class="{{template "fill" .Class}}"></i>{{.Name}} {{.Count}}</span>{{end}}</div>
+{{- end}}
+{{- range .Meters}}
+<div><div class="pair"><span>{{.Label}}</span><b>{{.Value}}</b></div>{{template "meter" .}}<div class="fine">{{.Tip}}</div></div>
+{{- end}}
+{{- with .Dumbbell}}
+<svg height="52" aria-hidden="true"><line class="base" x1="0" x2="100%" y1="30" y2="30"/><line class="ref flag" x1="{{.RatioX}}" x2="{{.RatioX}}" y1="20" y2="40"/><line class="ref flag dash" x1="{{.DeltaX}}" x2="{{.DeltaX}}" y1="20" y2="40"/><line class="link" x1="{{.BaselineX}}" x2="{{.CurrentX}}" y1="30" y2="30"/><circle class="start" cx="{{.BaselineX}}" cy="30" r="5" data-tip="{{.Tip}}"/><circle class="focus" cx="{{.CurrentX}}" cy="30" r="6" data-tip="{{.Tip}}"/><text class="num" x="{{.BaselineX}}" y="14" text-anchor="middle">{{.Baseline}}</text><text class="num" x="{{.CurrentX}}" y="14" text-anchor="middle">{{.Current}}</text></svg>
+<div class="pair"><span>Change</span><b>{{.Change}}, {{.ChangeAbsolute}}</b></div>
+<div class="key"><span><svg viewBox="0 0 12 12"><circle class="start" cx="6" cy="6" r="4.5"/></svg>baseline</span><span><svg viewBox="0 0 12 12"><circle class="focus" cx="6" cy="6" r="5"/></svg>current</span><span><svg viewBox="0 0 12 12"><line class="ref flag" x1="6" x2="6" y1="0" y2="12"/></svg>{{.RatioText}}</span><span><svg viewBox="0 0 12 12"><line class="ref flag dash" x1="6" x2="6" y1="0" y2="12"/></svg>{{.DeltaText}}</span></div>
+{{- end}}
+{{- if .Facts}}
+<dl class="facts">{{range .Facts}}<dt>{{.Name}}</dt><dd>{{.Value}}</dd>{{end}}</dl>
+{{- end}}
+{{- range .Notes}}
+<p class="fine">{{.}}</p>
+{{- end}}
+{{- end}}
+</div>
+</article>
+{{- else}}
+<div class="card empty">No analyzer flagged anything in this window.</div>
+{{- end}}
+</div>
+</section>
+
+<section id="families">
+<div class="section-head"><h2>Query families</h2><p>Busiest first. The small number under a value is that value divided by the median of the other families.</p></div>
+{{- if .Families}}
+<div class="card scroll" tabindex="0" role="region" aria-label="Query families">
+<table>
+<thead><tr><th>Family</th><th>Findings</th><th class="n">Executions</th><th class="n">p95 duration</th><th class="n">p95 read_rows</th><th class="n">p95 read_bytes</th><th class="n">Max memory</th><th class="n">p99 duration</th><th>Top user, table</th></tr></thead>
+<tbody>
+{{- range .Families}}
+<tr id="{{.Anchor}}"><td class="mono">{{.FamilyID}}<span class="q">{{.Query}}</span></td><td>{{if .Findings}}<div class="chips">{{range .Findings}}<a class="sev {{.Severity.Class}}" href="#{{.Anchor}}" title="{{.Severity.Label}}" aria-label="{{.Severity.Label}}: {{.Analyzer}}">{{template "glyph" .Severity}}{{.Analyzer}}</a>{{end}}</div>{{end}}</td><td class="n">{{.Executions}}</td>{{range .Metrics}}<td class="n">{{.Value}}{{if .Ratio}}<i>{{.Ratio}}</i>{{end}}</td>{{end}}<td class="n">{{.P99}}</td><td>{{.TopUser}}<span class="q">{{.TopTable}}</span></td></tr>
+{{- end}}
+</tbody>
+</table>
+</div>
+{{- else}}
+<div class="card empty">{{.NoFamilies}}</div>
+{{- end}}
+</section>
+
+<footer>Generated {{.Generated}} from system.query_log and system.opentelemetry_span_log, read-only. This page contains normalized SQL{{if .Redacted}}, which can name tables{{else}} and the names of users, clients, client hosts and tables{{end}}. Treat it like logs and traces. The page source also holds the full JSON report, compressed.</footer>
+</div>
+<div id="tip" role="tooltip" hidden></div>
+<script type="application/gzip" data-encoding="base64" id="report">{{.JSON}}</script>
+<script>{{.Script}}</script>
+</body>
+</html>
+{{define "glyph"}}<svg aria-hidden="true"><use href="#g-{{.Class}}"/></svg>{{end}}
+{{- define "sev"}}<span class="sev {{.Class}}">{{template "glyph" .}}{{.Label}}</span>{{end}}
+{{- define "state"}}{{if .}}<span class="value ok">Available</span>{{else}}<span class="value bad">Unavailable</span>{{end}}{{end}}
+{{- define "fill"}}{{if eq . "focus"}}focus{{else}}f{{.}}{{end}}{{end}}
+{{- define "meter"}}<svg class="meter" width="100%" height="{{if .Tick}}32{{else}}18{{end}}" aria-hidden="true"><rect class="track" y="5" width="100%" height="8" rx="4"/><rect class="focus" y="5" width="{{.Fill}}" height="8" rx="4"/>{{if .Tick}}<line class="ref" x1="{{.Tick}}" x2="{{.Tick}}" y1="1" y2="17"/><text x="{{.Tick}}" y="29" text-anchor="{{if .TickEnd}}end{{else}}middle{{end}}">{{.TickText}}</text>{{end}}</svg>{{end -}}

@@ -96,26 +96,20 @@ func (a *resourceHogAnalyzer) Analyze(_ context.Context, input AnalysisInput) ([
 		tripped := 0
 
 		for _, metric := range resourceHogMetrics {
-			value := metric.value(family.Stats)
-			peers := peerValues(input.Families, i, metric.value)
-			if len(peers) < resourceHogMinPeerFamilies {
-				continue
-			}
-			median := medianOf(peers)
-			if value < metric.floor || median <= 0 || value < median*metric.ratio {
+			score := scoreResourceMetric(input.Families, i, metric)
+			if !score.tripped() {
 				continue
 			}
 
-			ratio := value / median
-			evidence[metric.key] = value
-			evidence["peer_median_"+metric.key] = median
-			evidence[metric.key+"_ratio"] = roundRatio(ratio)
+			evidence[metric.key] = score.value
+			evidence["peer_median_"+metric.key] = score.median
+			evidence[metric.key+"_ratio"] = roundRatio(score.ratio)
 			tripped++
-			if ratio >= resourceHogCriticalRatio {
+			if score.ratio >= resourceHogCriticalRatio {
 				severity = SeverityCritical
 			}
-			if strongest == nil || ratio > strongest.ratio {
-				strongest = &trippedMetric{metric: metric, ratio: ratio}
+			if strongest == nil || score.ratio > strongest.ratio {
+				strongest = &trippedMetric{metric: metric, ratio: score.ratio}
 			}
 		}
 
@@ -149,6 +143,36 @@ func (a *resourceHogAnalyzer) Analyze(_ context.Context, input AnalysisInput) ([
 type trippedMetric struct {
 	metric resourceHogMetric
 	ratio  float64
+}
+
+// resourceScore is one metric of one family judged against its peers. The HTML
+// report places its marks with the same score, so the chart matches the
+// findings.
+type resourceScore struct {
+	value     float64
+	median    float64 // leave-one-out median of the peers' non-zero values
+	ratio     float64 // value / median, or 0 without peers
+	scored    bool    // enough peers to compare with, and a median above zero
+	overRatio bool    // scored, and at or above the metric's ratio threshold
+	overFloor bool    // at or above the metric's absolute floor
+}
+
+// tripped reports whether the metric makes the family a finding.
+func (s resourceScore) tripped() bool { return s.overRatio && s.overFloor }
+
+func scoreResourceMetric(families []model.QueryFamilyRollup, self int, metric resourceHogMetric) resourceScore {
+	peers := peerValues(families, self, metric.value)
+	score := resourceScore{
+		value:  metric.value(families[self].Stats),
+		median: medianOf(peers),
+	}
+	if score.median > 0 {
+		score.ratio = score.value / score.median
+	}
+	score.scored = len(peers) >= resourceHogMinPeerFamilies && score.median > 0
+	score.overRatio = score.scored && score.value >= score.median*metric.ratio
+	score.overFloor = score.value >= metric.floor
+	return score
 }
 
 // peerValues returns the non-zero metric values of every family except the

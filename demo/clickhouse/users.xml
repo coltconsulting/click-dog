@@ -1,0 +1,63 @@
+<clickhouse>
+    <profiles>
+        <click_dog_readonly>
+            <readonly>2</readonly>
+        </click_dog_readonly>
+    </profiles>
+
+    <users>
+        <!-- The monitoring user Click-Dog connects as: read-only, with the
+             grants the Kubernetes guide lists for a cluster-mode reader. The
+             password is a fixed demo value; the stack only listens on
+             loopback. -->
+        <click_dog_monitor>
+            <password>click-dog-demo</password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>click_dog_readonly</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT ON system.opentelemetry_span_log</query>
+                <query>GRANT SELECT ON system.query_log</query>
+                <query>GRANT REMOTE ON *.*</query>
+                <query>GRANT SELECT ON system.columns</query>
+            </grants>
+        </click_dog_monitor>
+
+        <!-- The services that send the demo workload. -->
+        <dashboard_api>
+            <password></password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT ON demo.*</query>
+            </grants>
+        </dashboard_api>
+        <mobile_api>
+            <password></password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT ON demo.*</query>
+            </grants>
+        </mobile_api>
+        <reports>
+            <password></password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT ON demo.*</query>
+            </grants>
+        </reports>
+    </users>
+</clickhouse>

@@ -7,8 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/coltconsulting/click-dog/internal/analysis"
 	"github.com/coltconsulting/click-dog/internal/clickhouse"
@@ -91,6 +94,20 @@ type analyzeTraceOptions struct {
 	// *discovered* identity from the current search, never set from a flag, and
 	// is only populated on the current source's single-candidate drill path.
 	currentCandidate *model.QueryLog
+
+	// recentCandidate is the query_log row of a selected `recent` candidate. A
+	// client can reuse a query ID, so the report needs it to show the query
+	// that was selected and not another one with its ID. Never set from a flag.
+	recentCandidate *model.QueryLog
+
+	// labels carries the wizard's labeler into the report, so a redacted
+	// value keeps the label the candidate list showed. Nil elsewhere: the
+	// report then starts its own.
+	labels *dimensionLabeler
+
+	// errOut gets the full text of a ClickHouse error that a redacted report
+	// shortens. Nil drops it.
+	errOut io.Writer
 }
 
 // fanoutSet is the parsed --fanout selection. trace and stats are the default
@@ -120,10 +137,14 @@ type fanoutSet struct {
 type traceDrilldownSource interface {
 	queryAnalysisSource
 
-	FetchTraceIDsByQueryID(ctx context.Context, queryID string, lookbackDays, limit int) ([]string, error)
-	FetchSpansForTraceIDs(ctx context.Context, traceIDs []string, lookbackDays, limit int, blacklistOperations []string) ([]model.OpenTelemetrySpan, error)
+	FetchTraceIDsByQueryID(ctx context.Context, queryID string, lookbackDays int, since time.Time, limit int) ([]string, time.Time, error)
+	FetchSpansForTraceIDs(ctx context.Context, traceIDs []string, lookbackDays int, since time.Time, limit int, blacklistOperations []string) ([]model.OpenTelemetrySpan, error)
+	// FetchQueryLogRows returns one query ID's finish rows, newest first, with
+	// their query text and before any filter.
+	FetchQueryLogRows(ctx context.Context, queryID string, lookbackDays int, since, until time.Time) ([]model.QueryLog, error)
 	FetchRecentQueryCandidates(ctx context.Context, opts clickhouse.RecentQueryCandidateOptions) ([]model.QueryLog, error)
 	FetchCurrentQueryCandidates(ctx context.Context, opts clickhouse.CurrentQueryCandidateOptions) ([]model.QueryLog, error)
+	ServerTime(ctx context.Context) (time.Time, error)
 }
 
 func runAnalyzeTrace(args []string, out, errOut io.Writer) int {
@@ -140,7 +161,7 @@ func runAnalyzeTrace(args []string, out, errOut io.Writer) int {
 	traceID := fs.String("trace-id", "", "Explicit trace ID; skips the query-id lookup")
 	normalizedHash := fs.String("normalized-query-hash", "", "Explicit exact normalized query hash to drill down on")
 	candidateLimit := fs.Int("candidate-limit", defaultTraceCandidateLimit, "Max candidates returned or listed by the recent/current search")
-	spanLimit := fs.Int("span-limit", defaultTraceSpanLimit, "Max spans fetched for the selected trace IDs")
+	spanLimit := fs.Int("span-limit", defaultTraceSpanLimit, "Max spans read for the selected trace IDs, up to 100000")
 	wait := fs.Duration("wait", 0, "Bounded wait for a selected current query's trace to materialize (e.g. 30s); 0 = no polling. Capped by --timeout.")
 	fanout := fs.String("fanout", "trace,stats", "Comma-separated fan-out views: trace, stats, similar, findings")
 	redact := fs.Bool("redact-dimensions", false, "Redact user/client/host dimension values in the report")
@@ -158,8 +179,10 @@ Usage:
   click-dog analyze trace --normalized-query-hash <hash> [flags]
 
 Finds a query, then the native trace IDs that carry it via the
-clickhouse.query_id span attribute, fetches the trace's spans, and fans out to
-query-log stats and the matching query-family rollup. With --source recent the
+clickhouse.query_id span attribute, fetches the trace's spans, and reports the
+--fanout views: by default the trace and its query-log stats; similar adds the
+matching query-family rollup and findings adds that family's analysis
+findings. With --source recent the
 command searches system.query_log inside the lookback window; --source current
 searches the running queries in system.processes. --query-id and --trace-id are
 direct drills that skip candidate search; --normalized-query-hash does an exact
@@ -197,6 +220,10 @@ Flags:
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if err := rejectLeftoverArgs("click-dog analyze trace", fs, args); err != nil {
+		_, _ = fmt.Fprintln(errOut, err)
 		return 2
 	}
 	if *format != "table" && *format != "json" {
@@ -251,6 +278,10 @@ Flags:
 			_, _ = fmt.Fprintf(errOut, "click-dog analyze trace: %v\n", err)
 			return 2
 		}
+		if err := validateTraceIdentity(*traceID, *normalizedHash); err != nil {
+			_, _ = fmt.Fprintf(errOut, "click-dog analyze trace: %v\n", err)
+			return 2
+		}
 
 		fanoutSet, err = parseFanout(*fanout)
 		if err != nil {
@@ -295,6 +326,45 @@ Flags:
 		return runAnalyzeTraceWizard(os.Stdin, out, errOut, reader, cfg, resolvedPath, opts, *format, *output)
 	}
 	return analyzeTraceWithSource(reader, cfg, resolvedPath, opts, *format, *output, out, errOut)
+}
+
+// validateTraceIdentity rejects a malformed --trace-id or
+// --normalized-query-hash before any connection opens. Neither can match a
+// span-log or query-log row, so without this a typo read as a successful
+// drilldown that found nothing, or failed later as an operational error.
+func validateTraceIdentity(traceID, normalizedHash string) error {
+	if err := validateTraceIDFlag(traceID); err != nil {
+		return err
+	}
+	return validateNormalizedHashFlag(normalizedHash)
+}
+
+// validateTraceIDFlag accepts the trace ID forms the span-log reader parses:
+// 32 hex digits, with or without UUID hyphens. The all-zero ID is never a
+// valid trace. An empty value means the flag was not given.
+func validateTraceIDFlag(traceID string) error {
+	if traceID == "" {
+		return nil
+	}
+	id, err := uuid.Parse(traceID)
+	if err != nil || id == uuid.Nil {
+		return fmt.Errorf("invalid --trace-id %q: want a nonzero 32-hex-digit trace ID, with or without UUID hyphens", traceID)
+	}
+	return nil
+}
+
+// validateNormalizedHashFlag accepts the unsigned 64-bit decimal that
+// system.query_log.normalized_query_hash holds. Zero is rejected like the
+// all-zero trace ID: analysis treats a zero hash as no hash. An empty value
+// means the flag was not given.
+func validateNormalizedHashFlag(normalizedHash string) error {
+	if normalizedHash == "" {
+		return nil
+	}
+	if h, err := strconv.ParseUint(normalizedHash, 10, 64); err != nil || h == 0 {
+		return fmt.Errorf("invalid --normalized-query-hash %q: want a nonzero unsigned decimal integer, as system.query_log.normalized_query_hash shows it", normalizedHash)
+	}
+	return nil
 }
 
 // resolveTraceSource validates --source and reconciles it with the identity
@@ -360,6 +430,7 @@ func parseFanout(spec string) (fanoutSet, error) {
 func analyzeTraceWithSource(src traceDrilldownSource, cfg *config.Config, resolvedPath string, opts analyzeTraceOptions, format, outputPath string, out, errOut io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), opts.Timeout)
 	defer cancel()
+	opts.errOut = errOut
 
 	outcome, err := buildTraceDrilldown(ctx, src, cfg, resolvedPath, opts)
 	if err != nil {

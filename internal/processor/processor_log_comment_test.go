@@ -1,8 +1,10 @@
 package processor
 
 import (
+	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/coltconsulting/click-dog/internal/model"
 )
@@ -197,6 +199,44 @@ func TestExtractLogComment_OversizedDropped(t *testing.T) {
 	}
 }
 
+// The span read hands over the start of a URI longer than maxLogCommentSize,
+// so a log_comment parameter in one may be cut short. Such a URI is not
+// scanned: a cut comment would be promoted as a broken value.
+func TestExtractLogComment_LongURINotScanned(t *testing.T) {
+	comment := "log_comment=" + url.QueryEscape(`{"app":"checkout"}`)
+	for _, key := range []string{"http.url", "clickhouse.uri"} {
+		atLimit := "/?" + comment + "&pad=" + strings.Repeat("p", maxLogCommentSize-len(comment)-len("/?&pad="))
+		if len(atLimit) != maxLogCommentSize {
+			t.Fatalf("fixture is %d bytes, want %d", len(atLimit), maxLogCommentSize)
+		}
+		span := model.OpenTelemetrySpan{Attributes: map[string]string{key: atLimit}}
+		ExtractLogComment(&span)
+		if got := span.Attributes["log_comment.app"]; got != "checkout" {
+			t.Errorf("%s at the limit: log_comment.app = %q, want checkout", key, got)
+		}
+
+		// As the read hands over a longer one: its first bytes, a few past
+		// the limit. The first ends inside the comment, which is why a long
+		// URI is not scanned; the second holds a whole comment and is not
+		// scanned either, so the rule does not depend on where the cut fell.
+		cutInside := "/?pad=" + strings.Repeat("p", maxLogCommentSize-len("/?pad=")-8) + "&log_comment=" + url.QueryEscape(`{"app":"checkout","note":"n"}`)
+		cutInside = cutInside[:maxLogCommentSize+utf8.UTFMax]
+		cutAfter := atLimit + strings.Repeat("p", utf8.UTFMax)
+		for name, cut := range map[string]string{"a cut comment": cutInside, "a whole comment": cutAfter} {
+			if len(cut) != maxLogCommentSize+utf8.UTFMax {
+				t.Fatalf("fixture with %s is %d bytes, want %d", name, len(cut), maxLogCommentSize+utf8.UTFMax)
+			}
+			span = model.OpenTelemetrySpan{Attributes: map[string]string{key: cut}}
+			ExtractLogComment(&span)
+			for attr := range span.Attributes {
+				if strings.HasPrefix(attr, "log_comment") {
+					t.Errorf("%s over the limit with %s: promoted %s", key, name, attr)
+				}
+			}
+		}
+	}
+}
+
 func TestExtractLogComment_DoesNotMutateOriginal(t *testing.T) {
 	original := map[string]string{
 		"http.url":  `/?log_comment=%7B%22app%22%3A+%22test%22%7D`,
@@ -219,5 +259,21 @@ func TestExtractLogComment_DoesNotMutateOriginal(t *testing.T) {
 	// Original keys should be preserved
 	if span.Attributes["other_key"] != "other_value" {
 		t.Errorf("expected other_key=other_value, got %q", span.Attributes["other_key"])
+	}
+}
+
+func TestExtractLogComment_IgnoresStatementLiterals(t *testing.T) {
+	for _, key := range []string{"db.statement", "clickhouse.query", "custom.note"} {
+		span := model.OpenTelemetrySpan{
+			Attributes: map[string]string{
+				key: "SELECT * FROM orders WHERE url = 'https://shop/?log_comment=PLANT' AND email = 'a@b.c'",
+			},
+		}
+		ExtractLogComment(&span)
+		for k, v := range span.Attributes {
+			if k != key && strings.Contains(v, "PLANT") {
+				t.Errorf("%s literal became %s = %q", key, k, v)
+			}
+		}
 	}
 }

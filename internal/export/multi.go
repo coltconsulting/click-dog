@@ -161,10 +161,11 @@ func (m *MultiExporter) ExportSpans(ctx context.Context, spans []model.OpenTelem
 		// Inner result.Sinks are intentionally not merged so fan-out metrics/logs
 		// remain keyed to the configured sink labels.
 		statuses = append(statuses, model.ExportSinkStatus{
-			Name:     m.names[i],
-			Sent:     len(spans),
-			Accepted: outcome.result.TotalAccepted,
-			Error:    outcome.err,
+			Name:            m.names[i],
+			Sent:            len(spans),
+			Accepted:        outcome.result.TotalAccepted,
+			RepairedStrings: repairedStrings(outcome.result),
+			Error:           outcome.err,
 		})
 		if outcome.err != nil {
 			clicklog.Error("MultiExporter: %s ExportSpans failed: %v", m.names[i], outcome.err)
@@ -278,10 +279,11 @@ func (m *MultiExporter) ExportQuery(ctx context.Context, log model.QueryLog) (mo
 		// Inner result.Sinks are intentionally not merged so fan-out metrics/logs
 		// remain keyed to the configured sink labels.
 		statuses = append(statuses, model.ExportSinkStatus{
-			Name:     m.names[i],
-			Sent:     1,
-			Accepted: outcome.result.TotalAccepted,
-			Error:    outcome.err,
+			Name:            m.names[i],
+			Sent:            1,
+			Accepted:        outcome.result.TotalAccepted,
+			RepairedStrings: repairedStrings(outcome.result),
+			Error:           outcome.err,
 		})
 		if outcome.err != nil {
 			clicklog.Error("MultiExporter: %s ExportQuery failed: %v", m.names[i], outcome.err)
@@ -318,4 +320,14 @@ func (m *MultiExporter) Close(ctx context.Context) error {
 		return fmt.Errorf("errors closing exporters: %w", errors.Join(sinkErrs...))
 	}
 	return nil
+}
+
+// repairedStrings totals the UTF-8 repairs an inner exporter reported across
+// its own sink statuses, for the one status MultiExporter reports per sink.
+func repairedStrings(result model.ExportResult) int {
+	n := 0
+	for _, sink := range result.Sinks {
+		n += sink.RepairedStrings
+	}
+	return n
 }

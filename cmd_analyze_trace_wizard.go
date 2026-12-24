@@ -35,7 +35,15 @@ type analyzeTraceWizardInput struct {
 	// user/client/host) when no query-log row exists yet, matching the
 	// non-interactive current drill. Set only on the current path.
 	SelectedCurrentCandidate *model.QueryLog
-	Fanout                   fanoutSet
+	// SelectedRecentCandidate is the query_log row of a picked `recent`
+	// candidate, so the report shows that query and not another one with its
+	// ID. Set only on the recent path.
+	SelectedRecentCandidate *model.QueryLog
+	Fanout                  fanoutSet
+	// Labels is the labeler that numbered the redacted candidate list, so
+	// the report continues its labels and the picked user keeps the label the
+	// operator chose it by. Nil without redaction.
+	Labels *dimensionLabeler
 }
 
 // runAnalyzeTraceWizard is the TTY-gated Guided Trace Search entry point called
@@ -67,6 +75,10 @@ func runAnalyzeTraceWizard(in io.Reader, out, errOut io.Writer, src traceDrilldo
 		// the operator was shown why. A truncated stdin is the only path that
 		// should fail the command; a "no candidate" stop already printed its
 		// guidance and is a clean exit.
+		if w.lineTooLong {
+			_, _ = fmt.Fprintf(errOut, "click-dog analyze trace: %v; not running the drilldown\n", errPromptLineTooLong)
+			return 1
+		}
 		if w.sawEOF {
 			_, _ = fmt.Fprintln(errOut, "click-dog analyze trace: stdin closed before the wizard finished; not running the drilldown")
 			return 1
@@ -87,6 +99,8 @@ func runAnalyzeTraceWizard(in io.Reader, out, errOut io.Writer, src traceDrilldo
 	opts.NormalizedQueryHash = collected.NormalizedQueryHash
 	opts.selectedQueryID = collected.SelectedQueryID
 	opts.currentCandidate = collected.SelectedCurrentCandidate
+	opts.recentCandidate = collected.SelectedRecentCandidate
+	opts.labels = collected.Labels
 	opts.Fanout = collected.Fanout
 
 	return analyzeTraceWithSource(src, cfg, resolvedPath, opts, format, outputPath, out, errOut)
@@ -169,6 +183,22 @@ func collectTraceWizardOther(w *wizPrompter, out, errOut io.Writer) (analyzeTrac
 			// promptTraceNonEmpty re-prompts on a blank line.
 			return analyzeTraceWizardInput{}, false
 		}
+		// Same checks as the flags: a malformed value can match nothing, so
+		// ask again rather than run an empty drilldown.
+		var invalid error
+		switch kind {
+		case "trace-id":
+			invalid = validateTraceIDFlag(value)
+		case "normalized-query-hash":
+			invalid = validateNormalizedHashFlag(value)
+		}
+		if invalid != nil {
+			_, _ = fmt.Fprintln(errOut, invalid)
+			if w.sawEOF {
+				return analyzeTraceWizardInput{}, false
+			}
+			continue
+		}
 
 		in := analyzeTraceWizardInput{Source: "other", Fanout: fanoutSet{Trace: true}}
 		switch kind {
@@ -222,18 +252,19 @@ func collectTraceWizardSearch(w *wizPrompter, out, errOut io.Writer, src traceDr
 		return analyzeTraceWizardInput{}, false
 	}
 	for _, warn := range warnings {
-		_, _ = fmt.Fprintf(out, "warning: %s\n", warn)
+		analysis.PrintText(out, "warning: %s\n", warn)
 	}
 
 	// Map the rows into bounded candidates the same way the non-interactive
 	// candidate list does (identity + bounded normalized preview, redaction
 	// honored), so the wizard shows the identical shape.
 	candidates := make([]analysis.QueryCandidate, 0, len(rows))
+	labels := dimensionLabelerFor(base.RedactDimensions)
 	for i := range rows {
-		candidates = append(candidates, candidateForSource(rows[i], source, base.RedactDimensions))
+		candidates = append(candidates, candidateForSource(rows[i], source, labels))
 	}
 
-	candidate, ok := promptTraceCandidatePick(w, out, errOut, candidates)
+	picked, ok := promptTraceCandidatePick(w, out, errOut, candidates)
 	if !ok {
 		return analyzeTraceWizardInput{}, false
 	}
@@ -241,19 +272,16 @@ func collectTraceWizardSearch(w *wizPrompter, out, errOut io.Writer, src traceDr
 	// Flag parity: a picked candidate is a search *discovered* identity, not a
 	// supplied one — so it goes in SelectedQueryID. The drilldown then records no
 	// supplied identity and keeps the chosen source, byte-identical to the
-	// non-interactive search path that discovered the same query_id.
-	in := analyzeTraceWizardInput{Source: source, SelectedQueryID: candidate.QueryID}
+	// non-interactive search path that discovered the same query_id, except
+	// for dimension labels under --redact-dimensions, which follow the list.
+	in := analyzeTraceWizardInput{Source: source, SelectedQueryID: rows[picked].QueryID, Labels: labels}
+	// Carry the picked row, matching the non-interactive drill: a current one so
+	// the report keeps its running metadata when no query-log row exists yet, and
+	// a recent one so the report shows it and not another query with its ID.
 	if source == "current" {
-		// Carry the picked system.processes row so the report keeps its running
-		// metadata when no query-log row exists yet, matching the non-interactive
-		// current drill. Match by query_id (the candidate list preserves order).
-		for i := range rows {
-			if rows[i].QueryID == candidate.QueryID {
-				row := rows[i]
-				in.SelectedCurrentCandidate = &row
-				break
-			}
-		}
+		in.SelectedCurrentCandidate = &rows[picked]
+	} else {
+		in.SelectedRecentCandidate = &rows[picked]
 	}
 	fanout, ok := promptTraceFanout(w, out, errOut)
 	if !ok {
@@ -266,35 +294,35 @@ func collectTraceWizardSearch(w *wizPrompter, out, errOut io.Writer, src traceDr
 // promptTraceCandidatePick renders the bounded candidate list and asks the
 // operator to choose one by its 1-based index. An empty list prints a narrowing
 // note and returns false (a clean stop, not a failure). Invalid indices
-// re-prompt; EOF bails. The returned candidate carries at least the query-id
-// needed to drill in.
-func promptTraceCandidatePick(w *wizPrompter, out, errOut io.Writer, candidates []analysis.QueryCandidate) (analysis.QueryCandidate, bool) {
+// re-prompt; EOF bails. It returns the chosen candidate's place in the list,
+// which tells apart two that share a query ID.
+func promptTraceCandidatePick(w *wizPrompter, out, errOut io.Writer, candidates []analysis.QueryCandidate) (picked int, ok bool) {
 	if len(candidates) == 0 {
 		_, _ = fmt.Fprintln(out, "No candidates matched; widen --lookback or adjust the match string, then re-run.")
-		return analysis.QueryCandidate{}, false
+		return 0, false
 	}
 
-	_, _ = fmt.Fprintf(out, "\n%d candidate(s):\n", len(candidates))
+	analysis.PrintText(out, "\n%d candidate(s):\n", len(candidates))
 	for i, c := range candidates {
-		_, _ = fmt.Fprintf(out, "  [%d] query_id=%s", i+1, c.QueryID)
+		analysis.PrintText(out, "  [%d] query_id=%s", i+1, c.QueryID)
 		if c.QueryDurationMs > 0 {
-			_, _ = fmt.Fprintf(out, " duration_ms=%d", c.QueryDurationMs)
+			analysis.PrintText(out, " duration_ms=%d", c.QueryDurationMs)
 		}
 		if c.ElapsedMs > 0 {
-			_, _ = fmt.Fprintf(out, " elapsed_ms=%d", c.ElapsedMs)
+			analysis.PrintText(out, " elapsed_ms=%d", c.ElapsedMs)
 		}
 		if !c.EventTime.IsZero() {
-			_, _ = fmt.Fprintf(out, " event_time=%s", c.EventTime.UTC().Format(time.RFC3339))
+			analysis.PrintText(out, " event_time=%s", c.EventTime.UTC().Format(time.RFC3339))
 		}
 		if c.NormalizedQueryHash != 0 {
-			_, _ = fmt.Fprintf(out, " normalized_query_hash=%d", c.NormalizedQueryHash)
+			analysis.PrintText(out, " normalized_query_hash=%d", c.NormalizedQueryHash)
 		}
 		if c.User != "" {
-			_, _ = fmt.Fprintf(out, " user=%s", c.User)
+			analysis.PrintText(out, " user=%s", c.User)
 		}
 		_, _ = fmt.Fprintln(out)
 		if c.NormalizedQuery != "" {
-			_, _ = fmt.Fprintf(out, "      %s\n", truncateOp(c.NormalizedQuery, 100))
+			analysis.PrintText(out, "      %s\n", truncateOp(c.NormalizedQuery, 100))
 		}
 	}
 	_, _ = fmt.Fprintln(out)
@@ -308,13 +336,13 @@ func promptTraceCandidatePick(w *wizPrompter, out, errOut io.Writer, candidates 
 			if err != nil || n < 1 || n > len(candidates) {
 				_, _ = fmt.Fprintf(errOut, "invalid selection %q; enter a number between 1 and %d\n", line, len(candidates))
 				if w.sawEOF {
-					return analysis.QueryCandidate{}, false
+					return 0, false
 				}
 				continue
 			}
 			idx = n
 		}
-		return candidates[idx-1], true
+		return idx - 1, true
 	}
 }
 

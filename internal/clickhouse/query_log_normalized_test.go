@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
+	"github.com/coltconsulting/click-dog/internal/model"
 	"github.com/coltconsulting/click-dog/internal/queryfamily"
 )
 
@@ -261,10 +265,36 @@ func TestBuildQueryLogSQL_NormalizedColumns(t *testing.T) {
 	}
 }
 
+func TestQueryLogSQL_ClientIdentityColumns(t *testing.T) {
+	if want := strconv.Itoa(model.MaxHTTPUserAgentLength + utf8.UTFMax); httpUserAgentFetchBytes != want {
+		t.Fatalf("httpUserAgentFetchBytes = %s, want %s: a character crossing the exported limit must arrive whole", httpUserAgentFetchBytes, want)
+	}
+	// The whole expression is pinned: the guard and the part order are only
+	// otherwise checked against a real server, in the integration suite.
+	const want = "client_name, " +
+		"if(interface = 1 AND client_name != '' AND (client_version_major != 0 OR client_version_minor != 0 OR client_version_patch != 0), " +
+		"concat(toString(client_version_major), '.', toString(client_version_minor), '.', toString(client_version_patch)), " +
+		"'') AS client_version, " +
+		"left(http_user_agent, 260) AS http_user_agent_prefix, " +
+		"client_hostname,"
+	for _, template := range []string{queryLogSelectSQL, queryLogEnrichSelectSQL} {
+		got := strings.Join(strings.Fields(buildQueryLogSQLWithCapabilities(template, "system.query_log", true, true)), " ")
+		if !strings.Contains(got, want) {
+			t.Errorf("query-log SQL missing the client identity columns:\nwant: %s\n got: %s", want, got)
+		}
+	}
+}
+
 func TestQueryFamilyExactGroupsSQLTopKUsesRollupLimit(t *testing.T) {
-	want := fmt.Sprintf("topK(%d)", queryfamily.TopKLimit)
-	if got := strings.Count(queryFamilyExactGroupsSQL, want); got != 3 {
-		t.Fatalf("query family SQL has %d occurrences of %q, want 3:\n%s", got, want, queryFamilyExactGroupsSQL)
+	for want, count := range map[string]int{
+		fmt.Sprintf("topK(%d)(", queryfamily.TopKLimit):             2,
+		fmt.Sprintf("topKArray(%d)(tables)", queryfamily.TopKLimit): 1,
+		// A list of every row's tables outgrows the memory limit.
+		"groupArray": 0,
+	} {
+		if got := strings.Count(queryFamilyExactGroupsSQL, want); got != count {
+			t.Errorf("query family SQL has %d occurrences of %q, want %d:\n%s", got, want, count, queryFamilyExactGroupsSQL)
+		}
 	}
 }
 
@@ -300,9 +330,10 @@ func TestExecuteQueryLogQueryScansNormalizedFields(t *testing.T) {
 	conn := &fakeConn{rows: newFakeRows([]any{
 		"qid-1", "QueryFinish", now, uint64(1500), "SELECT * FROM events WHERE id = 42",
 		uint64(987654321), "SELECT * FROM events WHERE id = ?",
-		"default", "clickhouse-go", "app-1", "10.0.0.1", "10.0.0.1",
+		"default", "default", "clickhouse-go", "2.30.0", "probe-agent/1.0", "app-1", "10.0.0.1", "10.0.0.1",
 		[]string{"default"}, []string{"default.events"}, int32(0),
 		uint64(100), uint64(200), uint64(0), uint64(0), uint64(10), uint64(20), uint64(300),
+		uint8(1),
 	})}
 	reader := &ClickHouseReader{
 		conn:               conn,
@@ -327,15 +358,20 @@ func TestExecuteQueryLogQueryScansNormalizedFields(t *testing.T) {
 	if logs[0].NormalizedQuery != "SELECT * FROM events WHERE id = ?" {
 		t.Errorf("NormalizedQuery = %q", logs[0].NormalizedQuery)
 	}
+	if logs[0].ClientVersion != "2.30.0" || logs[0].HTTPUserAgent != "probe-agent/1.0" || logs[0].ClientHostname != "app-1" {
+		t.Errorf("scanned client identity = (%q, %q, %q), want 2.30.0 / probe-agent/1.0 / app-1",
+			logs[0].ClientVersion, logs[0].HTTPUserAgent, logs[0].ClientHostname)
+	}
 }
 
 func TestExecuteQueryLogQueryFallbackScansCurrentColumns(t *testing.T) {
 	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC)
 	conn := &fakeConn{rows: newFakeRows([]any{
 		"qid-1", "QueryFinish", now, uint64(1500), "SELECT 1",
-		"default", "clickhouse-go", "app-1", "10.0.0.1", "10.0.0.1",
+		"default", "default", "clickhouse-go", "2.30.0", "probe-agent/1.0", "app-1", "10.0.0.1", "10.0.0.1",
 		[]string{"default"}, []string{"default.events"}, int32(0),
 		uint64(100), uint64(200), uint64(0), uint64(0), uint64(10), uint64(20), uint64(300),
+		uint8(1),
 	})}
 	reader := &ClickHouseReader{
 		conn:           conn,
@@ -366,9 +402,10 @@ func TestFetchQueryLogByQueryIDsScansNormalizedFields(t *testing.T) {
 	conn := &fakeConn{rows: newFakeRows([]any{
 		"qid-1", "QueryFinish", now, uint64(1500),
 		uint64(987654321), "SELECT * FROM events WHERE id = ?",
-		"default", "clickhouse-go", "app-1", "10.0.0.1", "10.0.0.1",
+		"default", "default", "clickhouse-go", "2.30.0", "probe-agent/1.0", "app-1", "10.0.0.1", "10.0.0.1",
 		[]string{"default"}, []string{"default.events"}, int32(0),
 		uint64(100), uint64(200), uint64(0), uint64(0), uint64(10), uint64(20), uint64(300),
+		"ch-1", int64(0), "", int64(0),
 	})}
 	reader := &ClickHouseReader{
 		conn:               conn,
@@ -378,18 +415,23 @@ func TestFetchQueryLogByQueryIDsScansNormalizedFields(t *testing.T) {
 	}
 	reader.setUserFilter(nil, nil)
 
-	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1)
+	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1, 0)
 	if err != nil {
 		t.Fatalf("FetchQueryLogByQueryIDs failed: %v", err)
 	}
 	if !strings.Contains(conn.lastQuery, "normalized_query_hash") || !strings.Contains(conn.lastQuery, "normalizeQuery(query) AS normalized_query") {
 		t.Errorf("enrichment query did not select normalized columns:\n%s", conn.lastQuery)
 	}
-	if got := logs["qid-1"].NormalizedQueryHash; got != 987654321 {
+	if got := logs["qid-1"][0].NormalizedQueryHash; got != 987654321 {
 		t.Errorf("NormalizedQueryHash = %d, want 987654321", got)
 	}
-	if got := logs["qid-1"].NormalizedQuery; got != "SELECT * FROM events WHERE id = ?" {
+	if got := logs["qid-1"][0].NormalizedQuery; got != "SELECT * FROM events WHERE id = ?" {
 		t.Errorf("NormalizedQuery = %q", got)
+	}
+	ql := logs["qid-1"][0]
+	if ql.ClientName != "clickhouse-go" || ql.ClientVersion != "2.30.0" || ql.HTTPUserAgent != "probe-agent/1.0" || ql.ClientHostname != "app-1" {
+		t.Errorf("scanned client identity = (%q, %q, %q, %q), want clickhouse-go / 2.30.0 / probe-agent/1.0 / app-1",
+			ql.ClientName, ql.ClientVersion, ql.HTTPUserAgent, ql.ClientHostname)
 	}
 }
 
@@ -397,9 +439,10 @@ func TestFetchQueryLogByQueryIDsFallbackScansCurrentColumns(t *testing.T) {
 	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC)
 	conn := &fakeConn{rows: newFakeRows([]any{
 		"qid-1", "QueryFinish", now, uint64(1500),
-		"default", "clickhouse-go", "app-1", "10.0.0.1", "10.0.0.1",
+		"default", "default", "clickhouse-go", "2.30.0", "probe-agent/1.0", "app-1", "10.0.0.1", "10.0.0.1",
 		[]string{"default"}, []string{"default.events"}, int32(0),
 		uint64(100), uint64(200), uint64(0), uint64(0), uint64(10), uint64(20), uint64(300),
+		"ch-1", int64(0), "", int64(0),
 	})}
 	reader := &ClickHouseReader{
 		conn:         conn,
@@ -408,14 +451,14 @@ func TestFetchQueryLogByQueryIDsFallbackScansCurrentColumns(t *testing.T) {
 	}
 	reader.setUserFilter(nil, nil)
 
-	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1)
+	logs, err := reader.FetchQueryLogByQueryIDs(context.Background(), []string{"qid-1"}, 1, 0)
 	if err != nil {
 		t.Fatalf("FetchQueryLogByQueryIDs failed: %v", err)
 	}
 	if strings.Contains(conn.lastQuery, "normalized_query_hash") || strings.Contains(conn.lastQuery, "normalizeQuery(query)") {
 		t.Errorf("fallback enrichment query selected optional normalized columns:\n%s", conn.lastQuery)
 	}
-	ql := logs["qid-1"]
+	ql := logs["qid-1"][0]
 	if ql.NormalizedQueryHash != 0 || ql.NormalizedQuery != "" {
 		t.Errorf("fallback normalized fields = (%d, %q), want zero/empty", ql.NormalizedQueryHash, ql.NormalizedQuery)
 	}
@@ -478,13 +521,13 @@ func TestFetchQueryFamilyRollupsAggregatesExactGroupsBeforeRollup(t *testing.T) 
 	conn := &fakeConn{rows: newFakeRows(
 		[]any{
 			uint64(100), "SELECT id, name FROM app.users WHERE tenant_id = ? AND status = ? ORDER BY created_at DESC LIMIT ?",
-			uint64(12), uint64(10), uint64(2), float64(150), float64(220), []int64{241, 60}, []uint64{2, 0}, uint64(2048), float64(1200), float64(9000),
+			uint64(12), uint64(10), uint64(2), float64(150), float64(220), uint64(1500), []int64{241, 60}, []uint64{2, 0}, uint64(2048), float64(1200), float64(9000),
 			[]string{"api", "worker"}, []string{"clickhouse-go"}, []string{"app.users"},
 			now.Add(-3 * time.Hour), now,
 		},
 		[]any{
 			uint64(200), "SELECT id, name FROM app.users WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?",
-			uint64(11), uint64(11), uint64(0), float64(90), float64(140), []int64{0}, []uint64{0}, uint64(512), float64(800), float64(6000),
+			uint64(11), uint64(11), uint64(0), float64(90), float64(140), uint64(1500), []int64{0}, []uint64{0}, uint64(512), float64(800), float64(6000),
 			[]string{"api"}, []string{"clickhouse-go"}, []string{"app.users"},
 			now.Add(-90 * time.Minute), now.Add(-30 * time.Minute),
 		},
@@ -493,6 +536,7 @@ func TestFetchQueryFamilyRollupsAggregatesExactGroupsBeforeRollup(t *testing.T) 
 		conn:               conn,
 		queryTimeout:       time.Second,
 		queryFamilySelect:  strings.ReplaceAll(queryFamilyExactGroupsSQL, tblQueryLog, "system.query_log"),
+		queryLogRef:        "system.query_log",
 		queryLogNormalized: true,
 		whitelistUsers:     []string{"api", "worker"},
 	}
@@ -513,24 +557,28 @@ func TestFetchQueryFamilyRollupsAggregatesExactGroupsBeforeRollup(t *testing.T) 
 		"toFloat64(quantileTDigest(0.95)(query_duration_ms)) AS p95_duration_ms",
 		"GROUP BY normalized_query_hash",
 		"HAVING count() >= ?",
-		"ORDER BY execution_count DESC LIMIT ?",
-		"AND user IN ?",
+		"GLOBAL IN (",
+		"ORDER BY count() DESC, normalized_query_hash",
+		"ORDER BY execution_count DESC",
+		"AND " + rowUserSQL + " IN ?",
 	} {
 		if !strings.Contains(conn.lastQuery, want) {
 			t.Errorf("family SQL missing %q:\n%s", want, conn.lastQuery)
 		}
 	}
-	if strings.Contains(conn.lastQuery, "query_id") {
+	if strings.Contains(strings.ReplaceAll(conn.lastQuery, "initial_query_id", ""), "query_id") {
 		t.Errorf("family aggregation should not select individual query_id values:\n%s", conn.lastQuery)
 	}
-	if len(conn.lastArgs) != 5 {
-		t.Fatalf("lastArgs length = %d, want 5: %#v", len(conn.lastArgs), conn.lastArgs)
+	// The rows and the subquery that picks the queries take the same window and
+	// filters.
+	window := []any{now.Add(-4 * time.Hour), now, reader.whitelistUsers}
+	if want := append(append(append([]any(nil), window...), window...), uint64(2), 25, uint64(2)); !reflect.DeepEqual(conn.lastArgs, want) {
+		t.Errorf("args = %#v, want %#v", conn.lastArgs, want)
 	}
-	if !reflect.DeepEqual(conn.lastArgs[2], reader.whitelistUsers) {
-		t.Errorf("whitelist arg = %#v, want %#v", conn.lastArgs[2], reader.whitelistUsers)
-	}
-	if conn.lastArgs[3] != uint64(2) || conn.lastArgs[4] != int(25) {
-		t.Errorf("min/limit args = %#v, want min=2 limit=25", conn.lastArgs[3:])
+	// The rows can come from another replica than the subquery's, so both check
+	// the minimum.
+	if got := strings.Count(conn.lastQuery, "HAVING count() >= ?"); got != 2 {
+		t.Errorf("minimum execution checks = %d, want 2:\n%s", got, conn.lastQuery)
 	}
 
 	if len(rollups) != 1 {
@@ -541,6 +589,9 @@ func TestFetchQueryFamilyRollupsAggregatesExactGroupsBeforeRollup(t *testing.T) 
 	}
 	if rollups[0].Stats.ExecutionCount != 23 {
 		t.Errorf("ExecutionCount = %d, want 23", rollups[0].Stats.ExecutionCount)
+	}
+	if rollups[0].Stats.TotalDurationMs != 3000 {
+		t.Errorf("TotalDurationMs = %d, want 3000", rollups[0].Stats.TotalDurationMs)
 	}
 	if rollups[0].Stats.SuccessfulCount != 21 || rollups[0].Stats.FailedCount != 2 {
 		t.Errorf("outcome counts = %d successful / %d failed, want 21 / 2", rollups[0].Stats.SuccessfulCount, rollups[0].Stats.FailedCount)
@@ -561,13 +612,13 @@ func TestFetchQueryFamilyRollupsKeepsDifferentTablesSeparate(t *testing.T) {
 	conn := &fakeConn{rows: newFakeRows(
 		[]any{
 			uint64(100), "SELECT id FROM app.users WHERE tenant_id = ? LIMIT ?",
-			uint64(12), uint64(12), uint64(0), float64(150), float64(220), []int64{0}, []uint64{0}, uint64(2048), float64(1200), float64(9000),
+			uint64(12), uint64(12), uint64(0), float64(150), float64(220), uint64(1500), []int64{0}, []uint64{0}, uint64(2048), float64(1200), float64(9000),
 			[]string{"api"}, []string{"clickhouse-go"}, []string{"app.users"},
 			now.Add(-3 * time.Hour), now,
 		},
 		[]any{
 			uint64(200), "SELECT id FROM app.orders WHERE tenant_id = ? LIMIT ?",
-			uint64(11), uint64(10), uint64(1), float64(90), float64(140), []int64{60}, []uint64{1}, uint64(512), float64(800), float64(6000),
+			uint64(11), uint64(10), uint64(1), float64(90), float64(140), uint64(1500), []int64{60}, []uint64{1}, uint64(512), float64(800), float64(6000),
 			[]string{"api"}, []string{"clickhouse-go"}, []string{"app.orders"},
 			now.Add(-90 * time.Minute), now.Add(-30 * time.Minute),
 		},
@@ -576,6 +627,7 @@ func TestFetchQueryFamilyRollupsKeepsDifferentTablesSeparate(t *testing.T) {
 		conn:               conn,
 		queryTimeout:       time.Second,
 		queryFamilySelect:  strings.ReplaceAll(queryFamilyExactGroupsSQL, tblQueryLog, "system.query_log"),
+		queryLogRef:        "system.query_log",
 		queryLogNormalized: true,
 	}
 
@@ -599,6 +651,107 @@ func TestFetchQueryFamilyRollupsKeepsDifferentTablesSeparate(t *testing.T) {
 	}
 }
 
+// TestQueryFamilyReads_RefusedReadUsesOneThread pins that a query-family read
+// ClickHouse refuses for memory is run once more on one thread, whether the
+// refusal comes before the first row or after it, and that no other error is
+// tried again. Without it a long window fails the whole report.
+func TestQueryFamilyReads_RefusedReadUsesOneThread(t *testing.T) {
+	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC)
+	reads := map[string]struct {
+		row []any
+		// fetch returns the executions it read.
+		fetch func(r *ClickHouseReader) (uint64, error)
+	}{
+		"exact groups": {
+			row: []any{
+				uint64(100), "SELECT id FROM app.users WHERE tenant_id = ? LIMIT ?",
+				uint64(12), uint64(12), uint64(0), float64(150), float64(220), uint64(1500), []int64{0}, []uint64{0}, uint64(2048), float64(1200), float64(9000),
+				[]string{"api"}, []string{"clickhouse-go"}, []string{"app.users"},
+				now.Add(-3 * time.Hour), now,
+			},
+			fetch: func(r *ClickHouseReader) (uint64, error) {
+				rollups, err := r.FetchQueryFamilyRollups(context.Background(), QueryFamilyRollupOptions{StartTime: now.Add(-4 * time.Hour), EndTime: now})
+				var n uint64
+				for _, rollup := range rollups {
+					n += rollup.Stats.ExecutionCount
+				}
+				return n, err
+			},
+		},
+		"dimension counts": {
+			row: []any{uint64(100), "user", "api", uint64(12)},
+			fetch: func(r *ClickHouseReader) (uint64, error) {
+				counts, err := r.FetchQueryFamilyDimensionCounts(context.Background(), dimensionCountOpts())
+				var n uint64
+				for _, count := range counts {
+					n += count.ExecutionCount
+				}
+				return n, err
+			},
+		},
+	}
+	refused := &clickhouse.Exception{Code: clickhouseMemoryLimitExceeded, Message: "Query memory limit exceeded"}
+	forbidden := &clickhouse.Exception{Code: 452, Message: "Setting max_threads should not be changed"}
+	lost := errors.New("connection reset")
+	for readName, read := range reads {
+		for name, tt := range map[string]struct {
+			first, second *fakeRows
+			firstErr      error
+			wantReads     int
+			wantErr       error
+			wantText      string
+		}{
+			"refused at once":     {firstErr: refused, second: newFakeRows(read.row), wantReads: 2},
+			"refused after a row": {first: &fakeRows{values: [][]any{read.row}, idx: -1, err: refused}, second: newFakeRows(read.row), wantReads: 2},
+			"refused twice":       {firstErr: refused, second: &fakeRows{idx: -1, err: refused}, wantReads: 2, wantErr: refused},
+			// A profile can forbid the setting of the second read. The error must
+			// still say why there was one.
+			"second try fails": {firstErr: refused, second: &fakeRows{idx: -1, err: forbidden}, wantReads: 2, wantErr: forbidden, wantText: "Query memory limit exceeded"},
+			"other error":      {firstErr: lost, wantReads: 1, wantErr: lost},
+		} {
+			t.Run(readName+"/"+name, func(t *testing.T) {
+				conn := &captureConn{fakeConn: &fakeConn{}}
+				conn.rowsFn = func(string) (driver.Rows, error) {
+					switch {
+					case len(conn.sqls) > 1:
+						return tt.second, nil
+					case tt.firstErr != nil:
+						return nil, tt.firstErr
+					default:
+						return tt.first, nil
+					}
+				}
+				executions, err := read.fetch(&ClickHouseReader{
+					conn:               conn,
+					queryTimeout:       time.Second,
+					queryFamilySelect:  strings.ReplaceAll(queryFamilyExactGroupsSQL, tblQueryLog, "system.query_log"),
+					queryLogRef:        "system.query_log",
+					queryLogNormalized: true,
+				})
+				if len(conn.sqls) != tt.wantReads {
+					t.Fatalf("ran %d reads, want %d", len(conn.sqls), tt.wantReads)
+				}
+				if strings.Contains(conn.sqls[0], "SETTINGS") {
+					t.Errorf("the first read has settings:\n%s", conn.sqls[0])
+				}
+				if tt.wantReads == 2 && (conn.sqls[1] != conn.sqls[0]+" SETTINGS max_threads = 1" || !reflect.DeepEqual(conn.queries[1], conn.queries[0])) {
+					t.Errorf("the second read is not the first on one thread:\n%s\n%v", conn.sqls[1], conn.queries)
+				}
+				if !errors.Is(err, tt.wantErr) {
+					t.Fatalf("err = %v, want %v", err, tt.wantErr)
+				}
+				if tt.wantText != "" && !strings.Contains(err.Error(), tt.wantText) {
+					t.Errorf("err = %v, want it to include %q", err, tt.wantText)
+				}
+				// A row read before the refusal must not be counted twice.
+				if tt.wantErr == nil && executions != 12 {
+					t.Errorf("read %d executions, want 12", executions)
+				}
+			})
+		}
+	}
+}
+
 func TestFetchQueryFamilyRollupsRowsErr(t *testing.T) {
 	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC)
 	conn := &fakeConn{rows: &fakeRows{err: errors.New("iteration failed")}}
@@ -606,6 +759,7 @@ func TestFetchQueryFamilyRollupsRowsErr(t *testing.T) {
 		conn:               conn,
 		queryTimeout:       time.Second,
 		queryFamilySelect:  strings.ReplaceAll(queryFamilyExactGroupsSQL, tblQueryLog, "system.query_log"),
+		queryLogRef:        "system.query_log",
 		queryLogNormalized: true,
 	}
 

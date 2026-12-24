@@ -125,18 +125,19 @@ else
     pass "working tree clean"
 fi
 
-default_cache="$(GOTOOLCHAIN=local go env GOCACHE 2>/dev/null || true)"
-if [[ -n "$default_cache" ]]; then
+for cache_var in GOCACHE GOMODCACHE; do
+    default_cache="$(GOTOOLCHAIN=local go env "$cache_var" 2>/dev/null || true)"
+    [[ -n "$default_cache" ]] || continue
     cache_probe="$default_cache/.click-dog-write-probe.$$"
-    if ( : > "$cache_probe" ) 2>/dev/null; then
+    if mkdir -p "$default_cache" 2>/dev/null && ( : > "$cache_probe" ) 2>/dev/null; then
         rm -f "$cache_probe"
-        pass "default Go build cache is writable"
+        pass "shared $cache_var is writable"
     else
-        warn "default Go build cache is not writable; set GOCACHE or run in a normal environment"
+        warn "shared $cache_var is not writable; lint, govulncheck, and dev-setup fall back to .agent-cache/; build and test need $cache_var set to a writable path"
     fi
-fi
+done
 
-if mkdir -p "$agent_cache/go-build" 2>/dev/null; then
+if mkdir -p "$agent_cache" 2>/dev/null; then
     pass "workspace-local agent cache is writable"
 else
     fail "cannot create workspace-local agent cache"
